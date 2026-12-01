@@ -46,7 +46,7 @@ def main():
         assert config_path.read_bytes() == before
         run('env', 'create', 'builtin', '--archive', str(a.alpine.resolve()))
         builtin = json.loads(run('-e','builtin','config','show','--json').stdout)
-        assert builtin['resources']['cpus'] == 2 and not builtin['display']['windows'] and builtin['session']['shell'] == ['/bin/sh', '-l']
+        assert builtin['resources']['cpus'] == 2 and not builtin['display']['windows'] and builtin['session']['shell'] == []
         run('env', 'configure', 'builtin', '--', '/bin/sh', '-ec', 'echo CONFIGURED_COMMAND')
         assert 'CONFIGURED_COMMAND' in run('debug', 'env-run', 'builtin', '--no-pty').stdout
         assert 'OVERRIDE' in run('debug', 'env-run', 'builtin', '--no-pty', '/bin/echo', 'OVERRIDE').stdout

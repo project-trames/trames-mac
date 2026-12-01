@@ -48,15 +48,15 @@ def main():
             return r
 
         def shell(name, script):
-            return run('env', 'start', name, '--no-windows', '--no-pty', '--init', 'shell',
+            return run('debug', 'env-run', name, '--no-windows', '--no-pty', '--init', 'shell',
                        '--', '/bin/sh', '-ec', script)
 
         base = ['--distro', 'debian', '--archive', str(a.debian.resolve()), '--cpus', '4']
-        run('env', 'create', 'minimal', *base, '--packages', 'minimal', '--network', 'off')
+        run('env', 'create', 'minimal', *base, '--packages', 'minimal', '--network', 'none')
         shell('minimal', 'test -x /usr/bin/apt-get; ! command -v curl; ! command -v gcc')
         run('env', 'create', 'invalid', *base, '--packages', 'typo', ok=False)
         assert not (home / 'environments/invalid').exists()
-        run('env', 'create', 'offline', *base, '--network', 'off', ok=False, timeout=180)
+        run('env', 'create', 'offline', *base, '--network', 'none', ok=False, timeout=180)
         assert not (home / 'environments/offline').exists()
         assert not list((home / 'environments').glob('.offline-*'))
         # Default selection is deliberate: no --packages option here.
@@ -71,7 +71,7 @@ test -s /root/debian-readme; head -n 2 /root/debian-readme
 git --version; ssh -V
 ''')
         assert 'git version' in result.stdout
-        run('env', 'configure', 'daily', '--network', 'off')
+        run('env', 'configure', 'daily', '--network', 'none')
         assert 'already installed' in run('env', 'packages', 'daily').stdout
         run('env', 'configure', 'daily', '--network', 'full')
         run('env', 'packages', 'daily', 'development')
@@ -95,7 +95,7 @@ pkg-config --version
 ''')
         for expected in ['C compiler passed', 'C++ compiler passed', 'Python venv passed']:
             assert expected in result.stdout
-        run('env', 'configure', 'daily', '--network', 'off')
+        run('env', 'configure', 'daily', '--network', 'none')
         assert 'already installed' in run('env', 'packages', 'daily', 'development').stdout
         run('-e','daily','config','validate')
     record = dict(runner_sha256=hashlib.sha256(a.runner.read_bytes()).hexdigest(), cases=rows)

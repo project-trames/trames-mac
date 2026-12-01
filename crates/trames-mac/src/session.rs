@@ -1460,7 +1460,11 @@ mod tests {
                     );
                 }
                 assert_eq!(runtime.memory.read_array::<8>(at + 16).unwrap(), [0; 8]);
-                assert_eq!(runtime.memory.read_array::<16>(at + 64).unwrap(), [0; 16]);
+                // Linux writes the valid timeval before a bad timezone pointer
+                // produces EFAULT; the guest above checks that return value.
+                let fault_time = runtime.memory.read_array::<16>(at + 64).unwrap();
+                assert!(u64::from_le_bytes(fault_time[..8].try_into().unwrap()) > 1_700_000_000);
+                assert!(u64::from_le_bytes(fault_time[8..].try_into().unwrap()) < 1_000_000);
             }
             assert!(runtime.metrics.cohort_return_syscalls.is_empty());
             assert_eq!(runtime.metrics.parallel_rounds, 1);

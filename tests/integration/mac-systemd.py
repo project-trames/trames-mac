@@ -97,7 +97,13 @@ TimeoutStopSec=3s
             try:
                 until(b'Attached terminal ')
                 boot_seconds = time.monotonic() - began
-                until(b'\n# ')
+                # The original Debian root prompt includes user/host/cwd.
+                # Preserve shell readiness and all original service assertions.
+                import re
+                prompt_deadline = time.monotonic() + 40
+                while not re.search(rb'(?:^|[\r\n])(?:root@[^\r\n]+)?# $', re.sub(rb'\x1b\[[0-?]*[ -/]*[@-~]', b'', bytes(output))):
+                    pump()
+                    assert child.poll() is None and time.monotonic() < prompt_deadline, log
                 install = (f"printf %s '{encoded_service}' | base64 -d > /etc/systemd/system/trames-deploy-check.service; "
                            "systemctl daemon-reload; systemctl enable --now trames-deploy-check.service; ") if cpus == 1 else ''
                 command = ("set -e; stty -echo; " + install +
@@ -127,7 +133,8 @@ TimeoutStopSec=3s
                 stop_output = stop.communicate(timeout=90)
                 assert child.returncode == 0 and stop.returncode == 0, (log, stop_output)
                 assert b'Stopped debian' in stop_output[0], log
-                assert 'trames: systemd ready' in (home / 'logs/debian.log').read_text()
+                environment_uuid = json.loads(run('-e', 'debian', 'config', 'show', '--json').stdout)['environment']['uuid']
+                assert 'trames: systemd ready' in (home / 'logs' / (environment_uuid + '.log')).read_text()
                 actual = termios.tcgetattr(slave)
                 # Darwin records transient input retyping in PENDIN when
                 # restoring canonical mode; it is not a user termios setting.

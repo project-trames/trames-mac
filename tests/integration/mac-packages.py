@@ -72,8 +72,8 @@ git --version; ssh -V
 ''')
         assert 'git version' in result.stdout
         run('env', 'configure', 'daily', '--network', 'none')
-        assert 'already installed' in run('env', 'packages', 'daily').stdout
-        run('env', 'configure', 'daily', '--network', 'full')
+        assert 'already installed' in run('env', 'packages', 'daily', 'standard').stdout
+        run('env', 'configure', 'daily', '--network', 'host')
         run('env', 'packages', 'daily', 'development')
         result = shell('daily', '''mkdir -p /root/tool-test; cd /root/tool-test
 cat > hello.c <<'C'

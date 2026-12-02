@@ -437,9 +437,9 @@ impl Command {
                 "--user" => {
                     user = arguments.next().ok_or("missing user")?;
                     if user.is_empty()
-                        || user
-                            .chars()
-                            .any(|c| matches!(c, ':' | '/' | '\0' | '\n' | '\r') || c.is_whitespace())
+                        || user.chars().any(|c| {
+                            matches!(c, ':' | '/' | '\0' | '\n' | '\r') || c.is_whitespace()
+                        })
                     {
                         return Err("invalid user name".into());
                     }

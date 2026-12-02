@@ -130,7 +130,10 @@ fn set_config(c: &mut Config, key: &str, value: &str) -> Result<()> {
 /// Sysctl names are literal map keys, including the dots in kernel.threads-max.
 fn config_value<'a>(value: &'a serde_json::Value, key: &str) -> Result<&'a serde_json::Value> {
     let (value, key) = if let Some(key) = key.strip_prefix("defaults.") {
-        (value.get("defaults").ok_or("unknown configuration field")?, key)
+        (
+            value.get("defaults").ok_or("unknown configuration field")?,
+            key,
+        )
     } else {
         (value, key)
     };
@@ -140,7 +143,8 @@ fn config_value<'a>(value: &'a serde_json::Value, key: &str) -> Result<&'a serde
         key.split('.').collect()
     };
     keys.into_iter().try_fold(value, |node, key| {
-        node.get(key).ok_or_else(|| "unknown configuration field".into())
+        node.get(key)
+            .ok_or_else(|| "unknown configuration field".into())
     })
 }
 fn metadata_lock(r: &Path) -> Result<File> {
@@ -1571,9 +1575,15 @@ mod tests {
         set_config(&mut c, "kernel.sysctl.kernel.threads-max", "300").unwrap();
         assert_eq!(c.kernel.sysctl["kernel.threads-max"], 300);
         let json = serde_json::to_value(&c).unwrap();
-        assert_eq!(config_value(&json, "kernel.sysctl.kernel.threads-max").unwrap(), 300);
+        assert_eq!(
+            config_value(&json, "kernel.sysctl.kernel.threads-max").unwrap(),
+            300
+        );
         let global = serde_json::json!({"defaults": json});
-        assert_eq!(config_value(&global, "defaults.kernel.sysctl.kernel.threads-max").unwrap(), 300);
+        assert_eq!(
+            config_value(&global, "defaults.kernel.sysctl.kernel.threads-max").unwrap(),
+            300
+        );
         let text = model::encode(&c).unwrap();
         assert_eq!(Config::parse(&text).unwrap().kernel.sysctl, c.kernel.sysctl);
         for value in ["0", "-1", "1.5", "1073741824"] {

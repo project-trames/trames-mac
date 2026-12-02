@@ -1759,7 +1759,7 @@ fn retained_cancel_handle_is_inert_during_destroy_and_cpu_identifier_reuse() {
 
 #[test]
 #[ignore = "requires Hypervisor entitlement and Apple Silicon"]
-fn clock_vdso_handles_long_elapsed_carry_and_leaves_realtime_for_the_syscall() {
+fn clock_vdso_handles_carry_suspend_domain_and_expired_calibration() {
     let Some(sample) = crate::clock_sample() else {
         return;
     };
@@ -1768,8 +1768,8 @@ fn clock_vdso_handles_long_elapsed_carry_and_leaves_realtime_for_the_syscall() {
     let base = trames_linux::vdso::install(&mut memory).unwrap();
     let anchor = sample
         .ticks
-        .checked_sub(5 * sample.frequency)
-        .expect("host uptime exceeds five seconds");
+        .checked_sub(sample.frequency / 20)
+        .expect("host uptime exceeds fifty milliseconds");
     trames_linux::vdso::initialize(
         &mut memory,
         base,
@@ -1778,6 +1778,8 @@ fn clock_vdso_handles_long_elapsed_carry_and_leaves_realtime_for_the_syscall() {
             frequency: sample.frequency,
             seconds: 123,
             nanos: 999_999_999,
+            realtime_seconds: 1_700_000_000,
+            ..trames_linux::vdso::TimeBase::default()
         },
     )
     .unwrap();
@@ -1797,14 +1799,29 @@ fn clock_vdso_handles_long_elapsed_carry_and_leaves_realtime_for_the_syscall() {
         124u128 * 1_000_000_000 - 1
             + (counter - anchor) as u128 * 1_000_000_000 / sample.frequency as u128
     };
-    assert!(nanos < 1_000_000_000 && seconds >= 129);
+    assert!(nanos < 1_000_000_000 && seconds >= 124);
     assert!(expected(before) <= actual && actual <= expected(after));
     state.pc = base + 0x600;
     state.registers[0] = 0;
     state.registers[8] = 0;
     svc(&mut executor, &mut state, &mut memory);
+    assert!(!sample.includes_suspend);
     assert_eq!(state.registers[8], 113);
     assert_eq!(state.registers[0], 0);
+    assert_ne!(state.pc, 0x10010); // awake-only HVF retains live realtime SVC
+    state.pc = base + 0x600;
+    state.registers[0] = 7;
+    state.registers[8] = 0;
+    svc(&mut executor, &mut state, &mut memory);
+    assert_eq!(state.registers[8], 113);
+    assert_eq!(state.registers[0], 7);
+    std::thread::sleep(std::time::Duration::from_millis(260));
+    state.pc = base + 0x600;
+    state.registers[0] = 1;
+    state.registers[8] = 0;
+    svc(&mut executor, &mut state, &mut memory);
+    assert_eq!(state.registers[8], 113);
+    assert_eq!(state.registers[0], 1);
     assert_ne!(state.pc, 0x10010); // returned at the fallback SVC, before its body
 }
 

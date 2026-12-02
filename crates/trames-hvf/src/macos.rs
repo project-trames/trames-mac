@@ -76,6 +76,7 @@ pub fn clock_sample() -> Option<trames_engine::ClockSample> {
     Some(trames_engine::ClockSample {
         ticks: unsafe { trames_hvf_clock_counter() },
         frequency,
+        includes_suspend: false,
     })
 }
 pub fn features() -> Features {

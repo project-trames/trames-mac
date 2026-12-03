@@ -62,6 +62,7 @@ unsafe extern "C" {
         state: *mut Aarch64State,
         nanos: u64,
         continue_fault: bool,
+        reuse_timer: bool,
         result: *mut HostExit,
     ) -> i32;
 }
@@ -302,6 +303,8 @@ pub struct Executor {
     translations: TranslationStats,
     registry: Registry,
     wait: Option<Arc<HardwareWait>>,
+    assignment: bool,
+    deadline: Option<std::time::Instant>,
     _same_thread: PhantomData<Rc<()>>,
 }
 impl Executor {
@@ -344,8 +347,22 @@ impl Executor {
             translations: TranslationStats::default(),
             registry,
             wait: None,
+            assignment: false,
+            deadline: None,
             _same_thread: PhantomData,
         })
+    }
+    pub fn begin_assignment(&mut self) -> Result<(), Error> {
+        if self.assignment {
+            return Err(Error::Unsupported("nested HVF worker assignment"));
+        }
+        self.assignment = true;
+        self.deadline = None;
+        Ok(())
+    }
+    pub fn finish_assignment(&mut self) {
+        self.assignment = false;
+        self.deadline = None;
     }
     pub fn interrupt_handle(&self) -> Arc<dyn trames_engine::ExecutionInterrupt> {
         self.interrupt.clone()
@@ -1008,8 +1025,17 @@ impl Executor {
         quantum: Duration,
     ) -> Result<ExecutionExit, Error> {
         self.wait = None;
+        let retained = self.deadline.take();
+        let requested = std::time::Instant::now() + quantum;
+        let deadline = retained.map_or(requested, |end| end.min(requested));
+        if deadline <= std::time::Instant::now() {
+            return Ok(ExecutionExit {
+                reason: ExitReason::Yield,
+                instructions: InstructionCount::Unavailable,
+            });
+        }
         self.synchronize_view(memory)?;
-        let deadline = std::time::Instant::now() + quantum;
+        let reuse_timer = retained == Some(deadline);
         let mut continue_fault = false;
         loop {
             let mut event = HostExit::default();
@@ -1030,6 +1056,7 @@ impl Executor {
                     state,
                     left.as_nanos().min(100_000_000) as u64,
                     continue_fault,
+                    reuse_timer,
                     &mut event,
                 )
             })?;
@@ -1038,6 +1065,11 @@ impl Executor {
             continue_fault = false;
             match event.kind {
                 0 | 1 => {
+                    // A hardware yield ends this quantum, not necessarily the
+                    // worker assignment. Only a completed short call retains it.
+                    if event.kind == 1 && self.assignment {
+                        self.deadline = Some(deadline);
+                    }
                     #[cfg(feature = "diagnostics")]
                     if event.kind == 1 {
                         diagnostics::syscall(state.registers[8] as u32, state.registers[2]);
@@ -1076,6 +1108,10 @@ impl Executor {
                     }
                 }
                 _ => {
+                    // Synchronous native/SME traps can continue in this quantum.
+                    if self.assignment {
+                        self.deadline = Some(deadline);
+                    }
                     return Err(Error::Fault {
                         pc: event.pc,
                         address: event.address,

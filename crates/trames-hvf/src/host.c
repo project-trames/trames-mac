@@ -139,7 +139,7 @@ struct host {
     unsigned asid;
     hv_vcpu_t cpu;
     hv_vcpu_exit_t *exit;
-    bool cpu_created, context_mapped, fault_continuable;
+    bool cpu_created, context_mapped, fault_continuable, ready;
     enum { MAINTENANCE_NONE, MAINTENANCE_VA, MAINTENANCE_ASID, MAINTENANCE_PUBLISH } maintenance;
     uint64_t tlb_address;
     struct context *context;
@@ -606,9 +606,12 @@ static bool in_save(uint64_t pc) {
 static int finish_run(struct host *h, struct state *s, struct result *out,
                       hv_exit_reason_t reason, uint64_t syndrome, uint64_t physical) {
     hv_return_t e;
+    h->ready=false;
     if (reason==HV_EXIT_REASON_CANCELED) h->registers.cancellations++;
-    if (reason==HV_EXIT_REASON_EXCEPTION && syndrome>>26==0x16)
-        return (syndrome&0xffff)==EXIT_HVC_IMMEDIATE ? context_result(h,s,out) : -2;
+    if (reason==HV_EXIT_REASON_EXCEPTION && syndrome>>26==0x16) {
+        h->ready=(syndrome&0xffff)==EXIT_HVC_IMMEDIATE;
+        return h->ready ? context_result(h,s,out) : -2;
+    }
     uint64_t pc, pstate;
     if ((e=hv_vcpu_get_reg(h->cpu,HV_REG_PC,&pc)) ||
         (e=hv_vcpu_get_reg(h->cpu,HV_REG_CPSR,&pstate))) return (int)e;
@@ -631,7 +634,7 @@ static int finish_run(struct host *h, struct state *s, struct result *out,
             h->registers.entries++;
             if ((e=hv_vcpu_run(h->cpu))) return (int)e;
             h->registers.completions++;
-            if (handoff(h)) return context_result(h,s,out);
+            if (handoff(h)) { h->ready=true; return context_result(h,s,out); }
             if (h->exit->reason!=HV_EXIT_REASON_VTIMER_ACTIVATED && h->exit->reason!=HV_EXIT_REASON_CANCELED) return -2;
             if ((e=hv_vcpu_get_reg(h->cpu,HV_REG_PC,&pc)) ||
                 (e=hv_vcpu_get_reg(h->cpu,HV_REG_CPSR,&pstate))) return (int)e;
@@ -668,7 +671,7 @@ uint64_t trames_hvf_cpu_identifier(struct host *h) { return h->cpu; }
 int trames_hvf_request_exit(uint64_t cpu) { return (int)hv_vcpus_exit(&cpu,1); }
 
 int trames_hvf_run(struct host *h, struct state *s, uint64_t nanoseconds,
-                    bool continue_fault, struct result *out) {
+                    bool continue_fault, bool reuse_timer, struct result *out) {
     hv_return_t e;
     // Only the immediate EL1 fault handler can reuse this paused context. EL0
     // state is unchanged by that handler; mapping edits only affect the prelude.
@@ -683,16 +686,21 @@ int trames_hvf_run(struct host *h, struct state *s, uint64_t nanoseconds,
     h->context->complete=0;
     if (!continue_fault) {
         memcpy(&h->context->state,s,sizeof(*s));
-        if ((e=hv_vcpu_set_reg(h->cpu,HV_REG_CPSR,0x3c5)) ||
-            (e=hv_vcpu_set_sys_reg(h->cpu,HV_SYS_REG_CNTV_CVAL_EL0,ticks()+nanoseconds*frequency()/UINT64_C(1000000000))) ||
-            (e=hv_vcpu_set_sys_reg(h->cpu,HV_SYS_REG_CNTV_CTL_EL0,1))) return (int)e;
-        h->registers.timer_programs++;
+        if (!reuse_timer) {
+            if ((e=hv_vcpu_set_sys_reg(h->cpu,HV_SYS_REG_CNTV_CVAL_EL0,ticks()+nanoseconds*frequency()/UINT64_C(1000000000))) ||
+                (e=hv_vcpu_set_sys_reg(h->cpu,HV_SYS_REG_CNTV_CTL_EL0,1))) return (int)e;
+            h->registers.timer_programs++;
+        }
     } else h->registers.fault_continuations++;
     // HVC left the immediate-fault CPU at EL1. Keep its original absolute timer
     // deadline, including time spent in the host handler. Unmask even when a
     // timer/cancellation completion had temporarily masked the adapter.
-    if ((e=hv_vcpu_set_reg(h->cpu,HV_REG_PC,VECTOR_VA+0x800)) ||
-        (e=hv_vcpu_set_vtimer_mask(h->cpu,false))) return (int)e;
+    // A completed HVC already owns EL1 PC/PSTATE. Its resume branch now goes
+    // through the same maintenance prelude, including changes made by host calls.
+    if (!h->ready && ((e=hv_vcpu_set_reg(h->cpu,HV_REG_CPSR,0x3c5)) ||
+        (e=hv_vcpu_set_reg(h->cpu,HV_REG_PC,VECTOR_VA+0x800)))) return (int)e;
+    if ((e=hv_vcpu_set_vtimer_mask(h->cpu,false))) return (int)e;
+    h->ready=false;
     h->registers.entries++;
     if ((e=hv_vcpu_run(h->cpu))) return (int)e;
     if (h->maintenance!=MAINTENANCE_NONE && !h->context->invalidate) {

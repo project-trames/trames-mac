@@ -2029,3 +2029,127 @@ fn execute_only_pages_run_instructions_but_deny_guest_data_loads() {
     svc(&mut executor, &mut current, &mut memory);
     assert_eq!(current.registers[0], 7);
 }
+
+#[test]
+#[ignore = "requires Hypervisor entitlement and Apple Silicon"]
+fn worker_assignment_retains_deadline_across_svc_and_native_traps() {
+    let mut e = Executor::new().unwrap();
+    let mut m = context_memory(0xd4000001);
+    m.protect(0x10000, PAGE_SIZE, Permissions::RW).unwrap();
+    m.write_array(0x10008, trames_accel::native::INSTRUCTION.to_le_bytes())
+        .unwrap();
+    m.protect(0x10000, PAGE_SIZE, Permissions::RX).unwrap();
+    let mut registry = Registry::default();
+    registry.use_hardware();
+    m.prepare_hardware().unwrap();
+    let mut view = m.parallel_view(&mut registry).unwrap();
+    view.enable_hardware();
+    let mut s = patterned_state(3);
+    // Warm translations before observing the assignment's timer count.
+    e.run_parallel(&mut s, &mut view, Duration::from_millis(100))
+        .unwrap();
+    e.begin_assignment().unwrap();
+    assert!(e.begin_assignment().is_err());
+    let before = e.register_stats().timer_programs;
+    let mut deadline = None;
+    for i in 0..32 {
+        s = patterned_state(i);
+        s.pc = if i & 1 == 0 { 0x10000 } else { 0x10008 };
+        let mut expected = s.clone();
+        let result = e.run_parallel(&mut s, &mut view, Duration::from_millis(100));
+        if i & 1 == 0 {
+            assert_eq!(result.unwrap().reason, ExitReason::Syscall);
+            expected.pc += 4;
+        } else {
+            assert!(matches!(result, Err(Error::Fault { syndrome, .. }) if syndrome >> 26 == 0));
+        }
+        assert_eq!(s, expected);
+        let end = *deadline.get_or_insert(e.deadline.unwrap());
+        assert_eq!(e.deadline, Some(end));
+    }
+    assert_eq!(e.register_stats().timer_programs - before, 1);
+    // Host work is charged to the original assignment. Expiry must leave all
+    // task registers untouched, even when the stopped vCPU is ready to resume.
+    e.deadline = Some(Instant::now() - Duration::from_millis(1));
+    let saved = s.clone();
+    assert_eq!(
+        e.run_parallel(&mut s, &mut view, Duration::from_millis(100))
+            .unwrap()
+            .reason,
+        ExitReason::Yield
+    );
+    assert_eq!(s, saved);
+    assert_eq!(e.register_stats().timer_programs - before, 1);
+    assert!(e.deadline.is_none());
+    // Session renews hardware quanta without ending the same assignment.
+    s.pc = 0x10000;
+    assert_eq!(
+        e.run_parallel(&mut s, &mut view, Duration::from_millis(100))
+            .unwrap()
+            .reason,
+        ExitReason::Syscall
+    );
+    assert_eq!(e.register_stats().timer_programs - before, 2);
+    e.finish_assignment();
+    assert!(e.deadline.is_none());
+    e.begin_assignment().unwrap();
+    s.pc = 0x10000;
+    assert_eq!(
+        e.run_parallel(&mut s, &mut view, Duration::from_millis(100))
+            .unwrap()
+            .reason,
+        ExitReason::Syscall
+    );
+    assert_eq!(e.register_stats().timer_programs - before, 3);
+    // Tightening a perf budget must program the earlier hardware deadline.
+    s.pc = 0x10000;
+    assert_eq!(
+        e.run_parallel(&mut s, &mut view, Duration::from_millis(20))
+            .unwrap()
+            .reason,
+        ExitReason::Syscall
+    );
+    assert_eq!(e.register_stats().timer_programs - before, 4);
+    e.finish_assignment();
+}
+
+#[test]
+#[ignore = "requires Hypervisor entitlement and Apple Silicon"]
+fn assignment_charges_host_native_time_and_renews_after_finish() {
+    let mut e = Executor::new().unwrap();
+    let mut m = context_memory(0xd4000001);
+    let mut registry = Registry::default();
+    registry.use_hardware();
+    m.prepare_hardware().unwrap();
+    let mut view = m.parallel_view(&mut registry).unwrap();
+    view.enable_hardware();
+    let mut s = state();
+    e.run_parallel(&mut s, &mut view, Duration::from_millis(100))
+        .unwrap();
+    e.begin_assignment().unwrap();
+    s.pc = 0x10000;
+    assert_eq!(
+        e.run_parallel(&mut s, &mut view, Duration::from_millis(2))
+            .unwrap()
+            .reason,
+        ExitReason::Syscall
+    );
+    std::thread::sleep(Duration::from_millis(5));
+    let before = s.clone();
+    assert_eq!(
+        e.run_parallel(&mut s, &mut view, Duration::from_millis(2))
+            .unwrap()
+            .reason,
+        ExitReason::Yield
+    );
+    assert_eq!(s, before);
+    e.finish_assignment();
+    e.begin_assignment().unwrap();
+    assert_eq!(
+        e.run_parallel(&mut s, &mut view, Duration::from_millis(100))
+            .unwrap()
+            .reason,
+        ExitReason::Syscall
+    );
+    e.finish_assignment();
+}

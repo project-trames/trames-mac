@@ -333,6 +333,23 @@ impl trames_engine::Cpu for Cpu {
     ) -> Option<SliceOutcome> {
         Some(self.coordinated_slice(engine, memory, registry, quantum))
     }
+    fn begin_execution(
+        engine: &mut Engine,
+    ) -> Result<Option<std::sync::Arc<dyn trames_engine::ExecutionInterrupt>>, CpuFault> {
+        let interrupt = Self::execution_interrupt(engine)?;
+        engine
+            .executor
+            .as_mut()
+            .unwrap()
+            .begin_assignment()
+            .map_err(|error| CpuFault::Host(error.to_string()))?;
+        Ok(interrupt)
+    }
+    fn finish_execution(engine: &mut Engine) {
+        if let Some(executor) = &mut engine.executor {
+            executor.finish_assignment();
+        }
+    }
     fn prepare_hardware_memory(
         memory: &mut Memory,
         registry: &mut trames_memory::parallel::Registry,

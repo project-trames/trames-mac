@@ -238,7 +238,7 @@ _trames_hvf_save_begin:
     str x0, [sp, #832]
 // HVC #0 is reserved for platform SMCCC. Preserve the private ABI.
     hvc #0x5452
-    b _trames_hvf_resume_begin
+    b _trames_hvf_tlbi_begin
 // Save streaming vectors before SMSTOP, which zeros their architectural
 // contents. ZA can be transferred with SM=0; no FA64-dependent FFR is used.
 _trames_hvf_sme_save:

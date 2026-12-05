@@ -14,4 +14,3 @@ failures:
     macos::hardware_tests::interrupted_context_save_and_restore_keep_the_complete_continuation
 
 test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 62 filtered out; finished in 0.00s
-

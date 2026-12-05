@@ -1,5 +1,8 @@
 # Waydroid recovery — 2026-12-05
 
+> Follow-up: the cold-start regression below was subsequently fixed; see
+> [Android startup validation](android-startup-vdso-20261205.md).
+
 Closing the full Waydroid UI writes `waydroid.active_apps=none` while its Android
 daemon remains running. Open Desktop and APK launch previously only ensured the
 daemon existed, so reopening could leave zero windows. Both entry points now

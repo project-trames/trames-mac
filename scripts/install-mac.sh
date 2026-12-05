@@ -116,3 +116,4 @@ lsregister=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchSe
 if [[ -x "$lsregister" ]]; then "$lsregister" -f "$dest"; fi
 install_path
 printf 'Installed %s\nCLI: %s/%s\nOpen %s.app for environment management.\n' "$dest" "$bin_dir" "$cli_name" "$product_name"
+printf 'To load this update in running environments, restart each when convenient: %s env restart NAME\n' "$cli_name"

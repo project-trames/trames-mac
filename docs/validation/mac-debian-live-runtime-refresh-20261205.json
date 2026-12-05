@@ -1,0 +1,40 @@
+{
+  "resolved": true,
+  "installed_runtime": "75dade55a17c9a5c811216f036f7e0a1789d098a",
+  "root_cause": "Debian was still hosted by the old process started on 2026-11-29; application replacement had not replaced this live process",
+  "old_backend_pid": 12087,
+  "old_backend_started": "2026-11-29T15:23:05+08:00",
+  "old_executable_inode": 43714568,
+  "new_backend_pid": 59947,
+  "new_backend_started": "2026-12-05T16:07:52+08:00",
+  "new_executable_inode": 53434571,
+  "running_image_matches_installed": true,
+  "condition_before": "ConditionPathExists=/dev/console failed",
+  "faccessat_errno_before": 5,
+  "condition_after": "ConditionPathExists=/dev/console succeeded",
+  "console_getty_after": "active",
+  "console_access_checks_after": {
+    "passed": 8,
+    "failed": 0
+  },
+  "interactive_shell": {
+    "marker": "MAC_DEBIAN_SHELL_READY",
+    "pid1": "systemd",
+    "tty": "/dev/pts/0",
+    "prompt_returned": true
+  },
+  "preview_health_http": 200,
+  "collector_timer": {
+    "active": true,
+    "substate": "waiting",
+    "next_hong_kong": "2026-12-05T23:00:00+08:00"
+  },
+  "collector_cycle_restarted": false,
+  "owner_choice": "Wait for the existing timer; do not run an extra collection cycle",
+  "guest_storage_preserved": true,
+  "kernel_source_changes": false,
+  "installer_validation": [
+    "bash -n scripts/install-mac.sh",
+    "git diff --check"
+  ]
+}

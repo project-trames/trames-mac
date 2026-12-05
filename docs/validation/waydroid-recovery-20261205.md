@@ -55,3 +55,16 @@ installed executables matched their build hashes. Stable SHA-256:
 Dev: `b5385d21939b71a11deb7fb76ac5939dcb4797aac06aded6372f8adce4423671`.
 The Debian `techo-collect.timer` remained active/waiting for 23:00 HKT; no extra
 collection was requested. Its daemon PID 59947 and Alpine PID 56795 were retained.
+
+Final recovery state: system_server PID 209 and SurfaceFlinger PID 103 remained
+running throughout the last cold boot. After initialization, SystemUI alone was
+restarted once (374 to 1589) to remove its earlier ANR dialog. The final screenshot
+(`warm-ui-final.png`, 10:25 UTC) shows the full Launcher with wallpaper, clock,
+dock and navigation and no ANR overlay. This is recovery of the current session,
+not evidence that the cold-start latency/ANR limitation is fixed. The on-disk
+Waydroid property file was compared byte-for-byte with its original backup; the
+already running process retains its boot-time property until the next restart.
+The old idle Mac manager was replaced with a newly launched updated manager;
+Android, Debian and Alpine daemons were retained. Native AX inspection could
+read Calculator during the first repaired boot, but later binds returned
+no-windows/timeouts, so the final frame was verified using Android screencap.

@@ -37,10 +37,21 @@ Cold startup still exceeds Android's normal service deadlines on this environmen
 SystemUI and LatinIME emitted startup ANRs, although the processes continued to
 initialize and Calculator eventually rendered. This is a remaining performance
 limitation; a boot-completed property alone is not counted as a healthy desktop.
-A local `ro.hw_timeout_multiplier=5` experiment is being checked separately and
-is not a new global default. The Vulkan HAL was refreshed from the current
+A local `ro.hw_timeout_multiplier=5` experiment also emitted SystemUI and phone
+service startup ANRs. It was withdrawn and the original property file was
+restored byte-for-byte. A single-CPU isolated startup did not improve readiness
+and was stopped; the production CPU setting remains `all`. Read the complete
+event buffer when checking ANRs: applying `-t` before tag filtering can miss
+earlier events. The Vulkan HAL was refreshed from the current
 project source. CPU/memory environment configuration and app data were retained.
 Debian/Alpine daemons and the existing collector schedule were left running.
 
 Local raw logs, probes, screenshots, recovery receipts and backup:
 `trames/target/mac-waydroid-20261205/` (not committed).
+
+Both installed bundle signatures were verified with deep/strict checks and the
+installed executables matched their build hashes. Stable SHA-256:
+`fd40edf2702a23f297f313862e5c4b72b13f6b97296cd880be1e3d17e4fbfe0f`;
+Dev: `b5385d21939b71a11deb7fb76ac5939dcb4797aac06aded6372f8adce4423671`.
+The Debian `techo-collect.timer` remained active/waiting for 23:00 HKT; no extra
+collection was requested. Its daemon PID 59947 and Alpine PID 56795 were retained.

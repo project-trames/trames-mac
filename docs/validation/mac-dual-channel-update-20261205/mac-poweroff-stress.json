@@ -1,0 +1,9 @@
+{
+  "passed": true,
+  "iterations": 100,
+  "guest_cpu_counts": [
+    4,
+    12
+  ],
+  "elapsed_seconds": 2.941
+}

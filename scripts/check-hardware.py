@@ -29,8 +29,20 @@ try:
     for name, executable in sorted(executables.items()):
         subprocess.run(['codesign', '--force', '--sign', '-', '--entitlements',
                         str(root / 'apps/macos/Trames.entitlements'), str(executable)], check=True)
-        result = subprocess.run([str(executable), '--ignored', '--test-threads=1', '--nocapture'],
-                                cwd=root, capture_output=True, text=True, timeout=60)
+        try:
+            result = subprocess.run([str(executable), '--ignored', '--test-threads=1', '--nocapture'],
+                                    cwd=root, capture_output=True, text=True, timeout=60)
+        except subprocess.TimeoutExpired as error:
+            # Keep the last test name and any diagnostics when a target hangs.
+            # TimeoutExpired may retain bytes even with text=True.
+            def decoded(value):
+                return value.decode(errors='replace') if isinstance(value, bytes) else value or ''
+            output = decoded(error.stdout) + decoded(error.stderr)
+            print(output, end='', flush=True)
+            (args.output.parent / (name + '.log')).write_text(output)
+            report['rows'].append(dict(target=name, timed_out=True,
+                                       executable_sha256=hashlib.sha256(executable.read_bytes()).hexdigest()))
+            raise
         print(result.stdout + result.stderr, end='', flush=True)
         (args.output.parent / (name + '.log')).write_text(result.stdout + result.stderr)
         count = re.search(r'test result: ok\. (\d+) passed;', result.stdout)

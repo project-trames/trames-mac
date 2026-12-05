@@ -1,0 +1,80 @@
+
+running 26 tests
+test session::tests::caught_native_cpu_faults_and_signal_frames_complete_on_original_workers ... ok
+test session::tests::descriptor_discovery_controls_use_original_native_workers_without_ioctl_joins ... ok
+test session::tests::dormant_shared_futex_child_resumes_without_another_joined_native_cohort ... ok
+test session::tests::guest_event_dispatch_completes_on_original_native_workers ... ok
+test session::tests::guest_file_cache_advice_completes_on_original_native_workers ... ok
+test session::tests::guest_memfd_lifecycle_completes_on_original_native_workers ... ok
+test session::tests::guest_msync_shared_backings_complete_on_original_native_workers ... ok
+test session::tests::guest_poweroff_retires_original_native_group_without_returned_syscall ... ok
+test session::tests::host_pause_resume_preserves_one_hardware_cohort ... ok
+test session::tests::memory_pressure_preserves_one_live_cohort_with_four_and_twelve_cpus ... ok
+test session::tests::memory_queries_run_on_original_native_views_without_mapping_checkpoints ... ok
+test session::tests::mqueue_paths_and_directories_run_without_joined_native_dispatch ... ok
+test session::tests::native_futex_wake_op_uses_original_atomic_memory_without_owner_returns ... ok
+test session::tests::native_session_completion_and_host_cancel_use_sources_at_one_four_and_twelve_cpus ... ok
+test session::tests::native_structural_task_memory_and_ring_controls_share_original_dispatch ... ok
+test session::tests::original_fd_status_and_memfd_seals_complete_without_joined_native_dispatch ... ok
+test session::tests::original_posix_ofd_and_directory_locks_complete_without_joined_native_dispatch ... ok
+test session::tests::original_task_proc_memory_views_do_not_require_host_statistics ... ok
+test session::tests::original_uring_event_graph_completes_on_native_workers ... ok
+test session::tests::prctl_names_and_sme_configuration_complete_on_original_native_workers ... ok
+test session::tests::pressure_notification_reclaims_without_join_and_restores_original_bytes ... ok
+test session::tests::published_global_metadata_and_uring_complete_on_original_native_workers ... ok
+test session::tests::retained_original_uring_bodies_complete_without_a_join_on_native_workers ... ok
+test session::tests::sysinfo_preserves_one_hardware_cohort_with_four_and_twelve_cpus ... ok
+test session::tests::time_observations_and_vdso_realtime_complete_on_original_native_workers ... ok
+test session::tests::uring_signal_requests_keep_original_native_submitters_in_solo_and_live_cohorts ... ok
+
+test result: ok. 26 passed; 0 failed; 0 ignored; 0 measured; 28 filtered out; finished in 0.98s
+
+hardware source-fault CPUs=4 exit=0 cohorts=1 returned={}
+hardware source-fault CPUs=12 exit=0 cohorts=1 returned={}
+hardware ioctl CPUs=4 exit=0 cohorts=1 returned={}
+hardware ioctl CPUs=12 exit=0 cohorts=1 returned={}
+hardware dormant CPUs=4 exit=0 marker=[1, 0, 0, 0] cohorts=1 scopes=4 returned={}
+hardware dormant CPUs=12 exit=0 marker=[1, 0, 0, 0] cohorts=1 scopes=4 returned={}
+hardware event-dispatch CPUs=4 exit=0 cohorts=1 returned={} scopes=3
+hardware event-dispatch CPUs=12 exit=0 cohorts=1 returned={} scopes=11
+hardware file-advice CPUs=4 exit=0 cohorts=1 returned={} scopes=9
+hardware file-advice CPUs=12 exit=0 cohorts=1 returned={} scopes=28
+hardware memfd CPUs=4 exit=0 cohorts=1 returned={} scopes=10
+hardware memfd CPUs=12 exit=0 cohorts=1 returned={} scopes=28
+hardware msync CPUs=4 exit=0 cohorts=1 returned={} scopes=18
+hardware msync CPUs=12 exit=0 cohorts=1 returned={} scopes=48
+hardware poweroff CPUs=4 cohorts=1 returned={}
+hardware poweroff CPUs=12 cohorts=1 returned={}
+hardware pause CPUs=4 cycles=3 cohorts=1
+hardware pause CPUs=12 cycles=3 cohorts=1
+pressure cohort CPUs=4 peak=4 rounds=1 evicted=16384 page_ins=1
+pressure cohort CPUs=12 peak=12 rounds=1 evicted=16384 page_ins=1
+hardware memory-query CPUs=4 cohorts=1 returned={} mapping=[0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+hardware memory-query CPUs=12 cohorts=1 returned={} mapping=[0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+hardware mqueue CPUs=4 cohorts=1 returned={} mapping=[0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+hardware mqueue CPUs=12 cohorts=1 returned={} mapping=[0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+native futex CPUs=4 exit=0 cohorts=1 returned={} services=0 scopes=3
+native futex CPUs=12 exit=0 cohorts=1 returned={} services=0 scopes=11
+native structural CPUs=4 exit=0 cohorts=1 returned={} services=0 scopes=10
+native structural CPUs=12 exit=0 cohorts=1 returned={} services=0 scopes=23
+hardware fcntl CPUs=4 exit=0 cohorts=1 returned={}
+hardware fcntl CPUs=12 exit=0 cohorts=1 returned={}
+hardware file-lock CPUs=4 exit=0 cohorts=1 returned={}
+hardware file-lock CPUs=12 exit=0 cohorts=1 returned={}
+native task-proc CPUs=4 exit=0 cohorts=1 returned={} scopes=3 host_samples=1
+native task-proc CPUs=12 exit=0 cohorts=1 returned={} scopes=11 host_samples=1
+native uring-maintenance CPUs=4 exit=0 cohorts=1 returned={} scopes=3
+native uring-maintenance CPUs=12 exit=0 cohorts=1 returned={} scopes=11
+hardware prctl CPUs=4 SME=true exit=0 cohorts=1 returned={}
+hardware prctl CPUs=12 SME=true exit=0 cohorts=1 returned={}
+hardware published CPUs=4 exit=0 cohorts=1 returned={}
+hardware published CPUs=12 exit=0 cohorts=1 returned={}
+hardware original-uring CPUs=4 exit=0 cohorts=1 returned={}
+hardware original-uring CPUs=12 exit=0 cohorts=1 returned={}
+hardware sysinfo CPUs=4 completed=99969 cohorts=1 returned={}
+hardware sysinfo CPUs=12 completed=59652 cohorts=1 returned={}
+hardware time CPUs=4 exit=0 cohorts=1 returned={}
+hardware time CPUs=12 exit=0 cohorts=1 returned={}
+hardware uring-authority CPUs=1 exit=0 cq=[128] cohorts=1 returned={}
+hardware uring-authority CPUs=4 exit=0 cq=[128, 128, 128, 128] cohorts=1 returned={}
+hardware uring-authority CPUs=12 exit=0 cq=[128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128] cohorts=1 returned={}

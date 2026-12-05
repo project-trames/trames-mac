@@ -1,0 +1,65 @@
+
+running 58 tests
+test kernel::tests::hardware_native_call_returns_through_shared_dispatch_boundary ... ok
+test kernel::tests::quiesced_run_has_a_hardware_deadline_and_returns_unhandled_exits ... ok
+test macos::hardware_tests::address_space_cache_is_bounded_and_does_not_retain_physical_ram ... ok
+test macos::hardware_tests::anonymous_arenas_reuse_only_retired_granules_and_zero_new_slots ... ok
+test macos::hardware_tests::anonymous_pager_preserves_host_edits_and_releases_final_storage ... ok
+test macos::hardware_tests::assignment_charges_host_native_time_and_renews_after_finish ... ok
+test macos::hardware_tests::clock_vdso_handles_carry_suspend_domain_and_expired_calibration ... ok
+test macos::hardware_tests::concurrent_slot_allocation_preserves_live_bytes_and_releases_idle_ram ... ok
+test macos::hardware_tests::context_mailbox_preserves_complete_state_across_tasks_and_roots ... ok
+test macos::hardware_tests::cross_thread_cancel_before_entry_preserves_all_state_and_the_next_svc ... ok
+test macos::hardware_tests::cross_thread_cancel_returns_a_computing_cpu_and_preserves_its_register_bank ... ok
+test macos::hardware_tests::demand_faults_continue_the_same_timer_and_complete_register_bank ... ok
+test macos::hardware_tests::el0_cannot_read_write_or_execute_the_private_context ... ok
+test macos::hardware_tests::el0_timer_uses_full_register_fallback_without_changing_state ... ok
+test macos::hardware_tests::execute_only_pages_run_instructions_but_deny_guest_data_loads ... ok
+test macos::hardware_tests::explicit_resident_target_retains_granular_page_admission ... ok
+test macos::hardware_tests::fresh_leaves_and_table_branches_publish_without_tlb_invalidation ... ok
+test macos::hardware_tests::guest_code_stores_use_guest_cache_maintenance_across_cpus ... ok
+test macos::hardware_tests::host_borrow_parks_hardware_and_fires_one_readiness_notification ... ok
+test macos::hardware_tests::host_code_writes_publish_only_their_range_without_consumer_rescans ... ok
+test macos::hardware_tests::imported_data_epochs_coalesce_live_pages_but_code_and_retirement_keep_original_rules ... ok
+test macos::hardware_tests::interrupted_context_save_and_restore_keep_the_complete_continuation ... ok
+test macos::hardware_tests::large_untouched_vmas_do_not_rescan_unrelated_cached_hardware_pages ... ok
+test macos::hardware_tests::late_worker_revalidates_only_changed_chunks_after_journal_expiry ... ok
+test macos::hardware_tests::lazy_arena_registration_preserves_sparse_ram_holes_reclaim_and_reuse ... ok
+test macos::hardware_tests::live_dirty_pages_survive_explicit_page_out_and_hardware_page_in ... ok
+test macos::hardware_tests::live_vcpus_preserve_dirty_bytes_during_concurrent_pressure_reclamation ... ok
+test macos::hardware_tests::migrating_workers_reuse_resident_translation_blocks_without_new_page_faults ... ok
+test macos::hardware_tests::native_block_partial_protection_unmap_discard_and_reuse_are_precise ... ok
+test macos::hardware_tests::native_blocks_promote_after_sparse_leaf_permission_exceptions ... ok
+test macos::hardware_tests::native_extents_rebind_without_retaining_the_old_vm_range_or_losing_accounting ... ok
+test macos::hardware_tests::native_range_fork_migration_and_pressure_keep_canonical_bytes ... ok
+test macos::hardware_tests::native_range_has_one_fault_for_all_512_pages_and_sparse_real_residency ... ok
+test macos::hardware_tests::one_mapping_change_checks_one_cached_page ... ok
+test macos::hardware_tests::private_arena_addresses_stay_linear_across_table_growth_and_release_without_ram_cache ... ok
+test macos::hardware_tests::private_writable_code_reuses_metadata_across_joined_epochs ... ok
+test macos::hardware_tests::raw_host_reads_can_race_hardware_without_gate_or_torn_aligned_words ... ok
+test macos::hardware_tests::retained_cancel_handle_is_inert_during_destroy_and_cpu_identifier_reuse ... ok
+test macos::hardware_tests::retained_memory_rebinds_after_the_previous_vm_is_destroyed ... ok
+test macos::hardware_tests::retained_roots_observe_code_protection_replacement_and_eviction ... ok
+test macos::hardware_tests::serial_and_worker_dispatch_keep_one_snapshot_registration_domain ... ok
+test macos::hardware_tests::shared_file_pixels_survive_import_eviction_and_vm_replacement ... ok
+test macos::hardware_tests::simultaneous_vm_owners_wait_for_last_owner_teardown ... ok
+test macos::hardware_tests::sme::ordinary_tasks_skip_sme_and_tpidr2_first_use_isolated_between_tasks ... ok
+test macos::hardware_tests::sme::sme_syscall_and_cross_thread_migration_preserve_za_zt_and_tls ... ok
+test macos::hardware_tests::sme::sme_timer_exit_preserves_streaming_vectors_and_predicates ... ok
+test macos::hardware_tests::sparse_native_fork_describes_only_populated_host_granules ... ok
+test macos::hardware_tests::sparse_page_table_growth_removal_and_reused_gpas_remain_exact ... ok
+test macos::hardware_tests::syscall_arguments_cannot_be_consumed_by_platform_hypercalls ... ok
+test macos::hardware_tests::unrelated_guest_pages_reuse_partial_physical_granules ... ok
+test macos::hardware_tests::warm_address_spaces_switch_without_reexport_or_page_walks ... ok
+test macos::hardware_tests::worker_assignment_retains_deadline_across_svc_and_native_traps ... ok
+test macos::machine::reclaim_tests::concurrent_import_retirement_keeps_replacement_weak_entries ... ok
+test macos::machine::reclaim_tests::concurrent_native_growth_retirement_and_reclaim_keep_original_accounting ... ok
+test macos::machine::reclaim_tests::imported_granules_retire_without_scanning_other_live_imports ... ok
+test macos::machine::reclaim_tests::pressure_batches_are_bounded_and_do_not_become_a_residency_cap ... ok
+test macos::machine::reclaim_tests::pressure_native_ranges_respect_the_byte_batch_without_releasing_address_ownership ... ok
+test macos::machine::reclaim_tests::pressure_waits_on_original_byte_lease_and_preserves_host_writes ... ok
+
+test result: ok. 58 passed; 0 failed; 0 ignored; 0 measured; 5 filtered out; finished in 0.70s
+
+pressure live CPUs=4 slices=52 evicted=524288 page_ins=32
+pressure live CPUs=12 slices=811 evicted=1572864 page_ins=96

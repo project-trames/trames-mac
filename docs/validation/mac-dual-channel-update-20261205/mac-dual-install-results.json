@@ -1,0 +1,28 @@
+{
+  "passed": true,
+  "runtime_revision": "75dade55a17c9a5c811216f036f7e0a1789d098a",
+  "environments_and_configuration_preserved": true,
+  "poweroff_fixture_sha256": "eb6df7c5dc711fdd6b9fa56b0d5b365c520e57ef649d8e044dc3660bfa1b355d",
+  "rows": [
+    {
+      "channel": "stable",
+      "name": "Trames",
+      "cli": "trames",
+      "version": "Trames 1.5.5 (stable) runtime 75dade55a17c9a5c811216f036f7e0a1789d098a",
+      "source_sha256": "0b33e6af3eeb7e874d10df2db86c40eec42ceac8a227d6f8ae7cc36eb24ed2df",
+      "installed_sha256": "0b33e6af3eeb7e874d10df2db86c40eec42ceac8a227d6f8ae7cc36eb24ed2df",
+      "environment_listing_valid": true,
+      "guest_poweroff_12cpus_exit": 0
+    },
+    {
+      "channel": "dev",
+      "name": "Trames Dev",
+      "cli": "trames-dev",
+      "version": "Trames Dev 1.5.5 (dev) runtime 75dade55a17c9a5c811216f036f7e0a1789d098a",
+      "source_sha256": "5ebf664402c4f482c486417e700f180ca3986bcff428530d8119f66dc7113a4b",
+      "installed_sha256": "5ebf664402c4f482c486417e700f180ca3986bcff428530d8119f66dc7113a4b",
+      "environment_listing_valid": true,
+      "guest_poweroff_12cpus_exit": 0
+    }
+  ]
+}

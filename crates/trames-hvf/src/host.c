@@ -152,6 +152,7 @@ extern const char trames_hvf_vectors_begin[], trames_hvf_vectors_end[];
 extern const char trames_hvf_tlbi_begin[], trames_hvf_tlbi_end[];
 extern const char trames_hvf_resume_begin[], trames_hvf_resume_end[];
 extern const char trames_hvf_save_begin[], trames_hvf_save_end[];
+extern const char trames_hvf_resume_tail[];
 // Creator-thread page-table maintenance, not guest byte synchronization. A
 // existing leaf edit invalidates that VA (all levels); root changes, table
 // withdrawal and multiple different leaves retain full-ASID invalidation.
@@ -619,7 +620,13 @@ static int finish_run(struct host *h, struct state *s, struct result *out,
     out->kind=0; out->syndrome=syndrome; out->address=0;
     if ((pstate&15)==5) {
         if (!interrupted) return -2; // adapter faults are host transport failures
-        if (pc>=VECTOR_VA+0x800 && pc<VECTOR_VA+(uint64_t)(trames_hvf_save_begin-trames_hvf_vectors_begin)) {
+        // A fresh entry clears complete before resuming the branch following
+        // the previous HVC. Cancellation can stop on that branch, before the
+        // restore prelude. It is not a pending save: running it with the timer
+        // masked could enter an unbounded EL0 loop and lose the cancellation.
+        bool resume_tail=!h->context->complete &&
+            pc==VECTOR_VA+(uint64_t)(trames_hvf_resume_tail-trames_hvf_vectors_begin);
+        if (resume_tail || (pc>=VECTOR_VA+0x800 && pc<VECTOR_VA+(uint64_t)(trames_hvf_save_begin-trames_hvf_vectors_begin))) {
             // ERET has not executed: the complete input state is authoritative,
             // even if only part of the hardware register bank has been loaded.
             out->pc=s->pc; h->registers.restore_interruptions++; return 0;
@@ -770,7 +777,7 @@ void trames_hvf_inject_pressure_for_test(unsigned bits) {
 // exit record is modified. Unreferenced by the product entry point.
 int trames_hvf_test_interrupted_context(struct host *h, struct state *s,
                                        struct result *out, unsigned phase) {
-    if (phase>8 || h->maintenance!=MAINTENANCE_NONE) return -2;
+    if (phase>9 || h->maintenance!=MAINTENANCE_NONE) return -2;
     hv_return_t e;
     memcpy(&h->context->state,s,sizeof(*s));
     h->context->syndrome=UINT64_C(0x56000000); h->context->address=0x1234;
@@ -784,8 +791,9 @@ int trames_hvf_test_interrupted_context(struct host *h, struct state *s,
         phase==2 ? VECTOR_VA+(uint64_t)(trames_hvf_save_begin-trames_hvf_vectors_begin)+0x80 : phase==3 ? VECTOR_VA+0x920 :
         phase==4 ? VECTOR_VA+(uint64_t)(trames_hvf_resume_end-trames_hvf_vectors_begin)-4 :
         phase==5 ? VECTOR_VA+(uint64_t)(trames_hvf_save_end-trames_hvf_vectors_begin)-4 :
+        phase==9 ? VECTOR_VA+(uint64_t)(trames_hvf_resume_tail-trames_hvf_vectors_begin) :
         phase==6 ? VECTOR_VA+0x800 : VECTOR_VA+0x828;
-    if (phase>=6) {
+    if (phase>=6 && phase<=8) {
         h->maintenance=phase==7 ? MAINTENANCE_ASID : phase==8 ? MAINTENANCE_PUBLISH : MAINTENANCE_VA;
         h->tlb_address=s->pc;
         h->context->invalidate=h->maintenance;

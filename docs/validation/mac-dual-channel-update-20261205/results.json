@@ -1,0 +1,18 @@
+{
+  "passed": true,
+  "runtime_revision": "75dade55a17c9a5c811216f036f7e0a1789d098a",
+  "rows": [
+    {
+      "target": "trames-mac-run",
+      "executable_sha256": "49cb9ea5aa6a54e268ab889e4d9b9d81f55554807d80b447e16a19ae792e4562",
+      "exit": 0,
+      "passed_tests": 26
+    },
+    {
+      "target": "trames_hvf",
+      "executable_sha256": "1fc628af56be7110c8ec19f1ed53aa4cca0eb163db56dc28256b9f200349593f",
+      "exit": 0,
+      "passed_tests": 58
+    }
+  ]
+}

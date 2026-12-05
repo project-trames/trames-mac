@@ -861,7 +861,9 @@ fn interrupted_context_save_and_restore_keep_the_complete_continuation() {
     let mut e = Executor::new().unwrap();
     let mut memory = context_memory(0xd4000001);
     svc(&mut e, &mut state(), &mut memory); // install tables and finish TLBI
-    for phase in 0..9 {
+    for phase in 0..10 {
+        // Phase 9 is a new entry canceled on the branch after the previous HVC.
+        // Its mailbox marker has already been cleared for the new input bank.
         let mut cpu = patterned_state(u64::from(phase));
         cpu.pc += 4;
         let expected = cpu.clone();

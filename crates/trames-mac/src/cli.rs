@@ -217,7 +217,7 @@ fn android_apps(
         }
         ["launch", package] => {
             use std::io::Write;
-            super::background::start(root, name)?;
+            env::open_android_desktop(root, name)?;
             let console = env::console_socket(root, name)?;
             let component = if package.contains('/') {
                 (*package).to_owned()

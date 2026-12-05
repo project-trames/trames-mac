@@ -1,0 +1,46 @@
+# Waydroid recovery — 2026-12-05
+
+Closing the full Waydroid UI writes `waydroid.active_apps=none` while its Android
+daemon remains running. Open Desktop and APK launch previously only ensured the
+daemon existed, so reopening could leave zero windows. Both entry points now
+request `waydroid.active_apps=Waydroid` on the existing console after starting or
+reusing the daemon. A cold daemon keeps its original initialization path.
+
+On the existing Mac Android environment, the repaired CLI changed active apps
+from `none` to `Waydroid` and window count from 0 to 1. SurfaceFlinger PID 106 and
+system_server PID 219 stayed unchanged. The native Mac window subsequently
+rendered Android Calculator. This validates window reopening independently of
+cold-boot readiness.
+
+Runtime pin: `292524251c10eb284843dcb4b980822b40cde7c6`. It includes the disk
+O_TMPFILE object identity repair and coherent proc maps reads. Eight original
+tombstone objects were recovered by copying their complete retained predecessor
+objects to the inode identities referenced by the manifest; no manifest rewrite
+or application-data reset was used. A complete stopped environment clone was
+retained before repair. Newly created diagnostic files now reopen normally.
+
+The original Android Bionic BacktraceMap stress probe (1200 mapping segments,
+concurrent mmap/mprotect/munmap) failed 100/100 creations on the previous Runtime.
+The repaired native HVF executable passed 400/400 creations across four runs.
+Android subsequently produced a complete 491789-byte ANR trace, and its crash
+buffer remained empty during the observed boot. SurfaceFlinger/system_server
+remained stable instead of the earlier Signal Catcher crash/restart cycle.
+
+Validation: Apple VFS 1333 passed / 2 ignored; VFS all-target/all-feature Clippy
+with warnings denied; Linux ARM64-musl VFS check. Mac CLI change: workspace
+Clippy with warnings denied, 33 unit tests passed, 84 hardware-dependent tests
+ignored, Linux ARM64-musl workspace check. Both embedded-Vulkan stable and Dev
+release bundles built and were installed with the same Runtime revision.
+Unchanged hardware acceptance results were reused.
+
+Cold startup still exceeds Android's normal service deadlines on this environment:
+SystemUI and LatinIME emitted startup ANRs, although the processes continued to
+initialize and Calculator eventually rendered. This is a remaining performance
+limitation; a boot-completed property alone is not counted as a healthy desktop.
+A local `ro.hw_timeout_multiplier=5` experiment is being checked separately and
+is not a new global default. The Vulkan HAL was refreshed from the current
+project source. CPU/memory environment configuration and app data were retained.
+Debian/Alpine daemons and the existing collector schedule were left running.
+
+Local raw logs, probes, screenshots, recovery receipts and backup:
+`trames/target/mac-waydroid-20261205/` (not committed).

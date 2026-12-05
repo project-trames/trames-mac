@@ -946,6 +946,32 @@ pub(super) fn start(r: &Path, n: &str, extra: &[String]) -> Result<u8> {
 fn shell_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\"'\"'"))
 }
+pub(super) fn open_android_desktop(r: &Path, n: &str) -> Result<()> {
+    let was_running = running(r, n);
+    super::background::start(r, n)?;
+    if was_running {
+        // Closing Waydroid's full UI leaves Android running with active_apps=none.
+        // Reusing its daemon alone cannot create the desktop again.
+        let request = super::exec::Request {
+            argv: vec![
+                "/system/bin/setprop".into(),
+                "waydroid.active_apps".into(),
+                "Waydroid".into(),
+            ],
+            cwd: Some("/".into()),
+            ..Default::default()
+        };
+        let (code, _, error) = super::exec::capture(&console_socket(r, n)?, request)?;
+        if code != 0 {
+            return Err(format!(
+                "could not open Android desktop: {}",
+                String::from_utf8_lossy(&error)
+            )
+            .into());
+        }
+    }
+    Ok(())
+}
 fn terminal(r: &Path, n: &str, args: &[String]) -> Result<()> {
     let session = match args {
         [] => None,
@@ -963,7 +989,7 @@ fn terminal(r: &Path, n: &str, args: &[String]) -> Result<()> {
         if session.is_some() {
             return Err("Android uses a desktop rather than terminal sessions".into());
         }
-        return super::background::start(r, n);
+        return open_android_desktop(r, n);
     }
     let launchers = r.join("launchers");
     private_dir(&launchers)?;

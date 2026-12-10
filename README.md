@@ -81,7 +81,7 @@ Unlike traditional virtual machines that boot a guest Linux kernel inside QEMU o
 ```
 
 * **Execution Boundary**: Instructions execute bare-metal on Apple Silicon. When a guest binary invokes a Linux syscall (e.g., `sys_clone`, `sys_epoll_wait`) or triggers a page fault, HVF returns control directly to `trames-runtime` to resolve it.
-* **Shared Ecosystem**: The core Linux personality is identical across all Trames targets; only the execution engine differs ([trames-ipad](https://github.com/project-trames/trames-ipad) uses an interpreter; [trames-linux](https://github.com/project-trames/trames-linux) uses KVM).
+* **Shared Ecosystem**: The core Linux personality is identical across all Trames targets; only the execution engine differs ([trames-ipad](https://github.com/project-trames/trames-ipad) uses a non-JIT `aarch64` interpreter; [trames-android](https://github.com/project-trames/trames-android) uses opt-in `aarch64` JIT; [trames-linux](https://github.com/project-trames/trames-linux) and [trames-run](https://github.com/project-trames/trames-run) use KVM; [trames-windows](https://github.com/project-trames/trames-windows) uses WHPX).
 
 ---
 

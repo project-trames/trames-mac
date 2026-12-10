@@ -1165,7 +1165,10 @@ fn late_worker_revalidates_only_changed_chunks_after_journal_expiry() {
     let before = executor.translations;
     let resident = memory.resident_bytes();
     let update_cold = |memory: &mut Memory, executor: &mut Executor| {
-        for i in 0..80 {
+        let previous = executor.spaces[&executor.active].version.unwrap().0;
+        // The shared journal now retains 2048 entries. Assert real expiry so
+        // this fixture cannot silently become another delta-path test.
+        for i in 0..2056 {
             memory
                 .protect(
                     COLD,
@@ -1180,6 +1183,9 @@ fn late_worker_revalidates_only_changed_chunks_after_journal_expiry() {
             drop(memory.parallel_view(&mut executor.registry).unwrap());
             memory.commit_parallel().unwrap();
         }
+        let view = memory.parallel_view(&mut executor.registry).unwrap();
+        assert!(matches!(view.hardware_mapping_delta(previous),
+            Err(trames_memory::parallel::HardwareMappingReset::HistoryExpired)));
     };
     update_cold(&mut memory, &mut executor);
     svc(&mut executor, &mut state(), &mut memory);

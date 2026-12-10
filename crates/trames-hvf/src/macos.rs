@@ -26,7 +26,7 @@ pub use machine::{
     paging_stats, pressure_interest, reclaim, reclaim_request, set_resident_limit,
     take_memory_pressure, PagingStats, Reclaim,
 };
-const VECTOR_VA: u64 = 0xffffffe00000;
+const VECTOR_VA: u64 = 0xffffffffffe00000;
 #[repr(C)]
 #[derive(Default)]
 struct HostExit {
@@ -753,11 +753,12 @@ impl Executor {
                 syndrome: event.syndrome,
             });
         }
-        let va = (event.address & 0x00ff_ffff_ffff_ffff) & !(PAGE_SIZE - 1);
-        if (VECTOR_VA..VECTOR_VA + 65536).contains(&va) {
-            memory.check(event.address, 1, access)?;
-            return Err(Error::Unsupported("reserved exception adapter address"));
+        // TTBR1 has TBI1=0. Classify its private canonical addresses before
+        // applying the independent tagged-pointer rule for user TTBR0 faults.
+        if (VECTOR_VA..VECTOR_VA + 65536).contains(&event.address) {
+            return Err(MemoryError::Unmapped(event.address).into());
         }
+        let va = (event.address & 0x00ff_ffff_ffff_ffff) & !(PAGE_SIZE - 1);
         let block_base = va & !(trames_memory::HARDWARE_MAPPING_CHUNK_SIZE - 1);
         if access != Access::Execute
             && block_base != VECTOR_VA

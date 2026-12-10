@@ -18,7 +18,7 @@
 #include <unistd.h>
 
 #define VECTOR_GPA UINT64_C(0x800000)
-#define VECTOR_VA UINT64_C(0xffffffE00000)
+#define VECTOR_VA UINT64_C(0xffffffffffe00000)
 // The final 16K of the existing 64K adapter reservation is data-only.
 #define CONTEXT_VA (VECTOR_VA+UINT64_C(0xc000))
 #define TABLE_GPA UINT64_C(0x1000000)
@@ -146,7 +146,7 @@ struct host {
     uint64_t context_gpa;
     struct register_stats registers;
     size_t granule;
-    struct address_space *space, *spaces;
+    struct address_space *space, *spaces, *monitor;
 };
 extern const char trames_hvf_vectors_begin[], trames_hvf_vectors_end[];
 extern const char trames_hvf_tlbi_begin[], trames_hvf_tlbi_end[];
@@ -378,10 +378,6 @@ struct address_space *trames_hvf_space_create(struct host *h, int *error) {
     h->space=space;
     space->root=new_table(h,&space->root_gpa);
     *error=space->root ? 0 : -1;
-    for (size_t offset=0; !*error && offset<h->granule; offset+=PAGE)
-        *error=trames_hvf_page(h,VECTOR_VA+offset,VECTOR_GPA+offset,1|4|8);
-    for (size_t offset=0; !*error && offset<sizeof(struct context); offset+=PAGE)
-        *error=trames_hvf_page(h,CONTEXT_VA+offset,h->context_gpa+offset,1|2|8);
     h->space=previous;
     if (*error) { free_tables(h,space); free(space); return NULL; }
     space->next=h->spaces; h->spaces=space;
@@ -495,13 +491,26 @@ struct host *trames_hvf_cpu_create(struct machine *m, int *error) {
     *error=(int)hv_vm_map(h->context,h->context_gpa,h->granule,HV_MEMORY_READ|HV_MEMORY_WRITE);
     if (*error) goto fail;
     h->context_mapped=true;
+    // The monitor is a private upper-canonical TTBR1 root. User TTBR0
+    // roots must never contain another executor's context or exception stack.
+    h->monitor=trames_hvf_space_create(h,error);
+    if (!h->monitor) goto fail;
+    h->space=h->monitor;
+    for (size_t offset=0; !*error && offset<h->granule; offset+=PAGE)
+        *error=trames_hvf_page(h,VECTOR_VA+offset,VECTOR_GPA+offset,1|4|8);
+    for (size_t offset=0; !*error && offset<sizeof(struct context); offset+=PAGE)
+        *error=trames_hvf_page(h,CONTEXT_VA+offset,h->context_gpa+offset,1|2|8);
+    if (*error) goto fail;
     h->space=trames_hvf_space_create(h,error);
     if (!h->space) goto fail;
     *error=(int)hv_vcpu_create(&h->cpu,&h->exit,NULL); if (*error) goto fail;
     h->cpu_created=true;
     if ((*error=(int)hv_vcpu_set_vtimer_offset(h->cpu,0))) goto fail;
     if ((*error=(int)hv_vcpu_set_sys_reg(h->cpu,HV_SYS_REG_TTBR0_EL1,h->space->root_gpa|((uint64_t)h->asid<<48))) ||
-        (*error=(int)hv_vcpu_set_sys_reg(h->cpu,HV_SYS_REG_TCR_EL1,16|(1<<8)|(1<<10)|(3<<12)|(1<<23)|(UINT64_C(2)<<32)|(UINT64_C(1)<<37))) ||
+        (*error=(int)hv_vcpu_set_sys_reg(h->cpu,HV_SYS_REG_TTBR1_EL1,h->monitor->root_gpa)) ||
+        // 48-bit TTBR0/TTBR1, 4K granules, inner-shareable WBWA walks;
+        // A1=0 uses this executor's TTBR0 ASID for both non-global halves.
+        (*error=(int)hv_vcpu_set_sys_reg(h->cpu,HV_SYS_REG_TCR_EL1,16|(1<<8)|(1<<10)|(3<<12)|(16<<16)|(1<<24)|(1<<26)|(3<<28)|(UINT64_C(2)<<30)|(UINT64_C(2)<<32)|(UINT64_C(1)<<37))) ||
         (*error=(int)hv_vcpu_set_sys_reg(h->cpu,HV_SYS_REG_MAIR_EL1,0xff)) ||
         (*error=(int)hv_vcpu_set_sys_reg(h->cpu,HV_SYS_REG_VBAR_EL1,VECTOR_VA)) ||
         (*error=(int)hv_vcpu_set_sys_reg(h->cpu,HV_SYS_REG_SP_EL1,CONTEXT_VA)) ||
@@ -770,6 +779,20 @@ unsigned trames_hvf_take_pressure(void) {
 void trames_hvf_inject_pressure_for_test(unsigned bits) {
     atomic_store_explicit(&pressure_bits,bits,memory_order_relaxed);
     pressure_notify();
+}
+
+// Read-only signed-test observation; never exposed through the product CLI.
+int trames_hvf_test_roots(struct host *h, uint64_t roots[5]) {
+    hv_return_t e;
+    if ((e=hv_vcpu_get_sys_reg(h->cpu,HV_SYS_REG_TTBR0_EL1,&roots[0])) ||
+        (e=hv_vcpu_get_sys_reg(h->cpu,HV_SYS_REG_TTBR1_EL1,&roots[1])) ||
+        (e=hv_vcpu_get_sys_reg(h->cpu,HV_SYS_REG_TCR_EL1,&roots[2]))) return (int)e;
+    struct address_space *user=h->space;
+    uint64_t *p=leaf(h,CONTEXT_VA,false); roots[4]=p ? *p : 0;
+    h->space=h->monitor;
+    p=leaf(h,CONTEXT_VA,false); roots[3]=p ? *p : 0;
+    h->space=user;
+    return 0;
 }
 
 // Deterministic signed-test injection: stop at real EL1 PCs with the supplied

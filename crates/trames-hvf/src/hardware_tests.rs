@@ -912,6 +912,38 @@ fn el0_timer_uses_full_register_fallback_without_changing_state() {
 }
 #[test]
 #[ignore = "requires Hypervisor entitlement and Apple Silicon"]
+fn monitor_uses_private_ttbr1_and_no_user_root_contains_its_context() {
+    unsafe extern "C" {
+        fn trames_hvf_test_roots(host: *mut c_void, roots: *mut u64) -> i32;
+    }
+    fn roots(e: &Executor) -> [u64; 5] {
+        let mut roots = [0; 5];
+        // SAFETY: read-only observation on the stopped creator-thread CPU;
+        // the helper writes exactly the five supplied local u64s.
+        check(unsafe { trames_hvf_test_roots(e.host.as_ptr(), roots.as_mut_ptr()) }).unwrap();
+        assert_ne!(roots[0] & 0x0000fffffffff000, roots[1]);
+        assert_eq!((roots[2] >> 23) & 1, 0, "TTBR1 walks enabled");
+        assert_eq!((roots[2] >> 16) & 63, 16, "48-bit upper half");
+        assert_eq!((roots[2] >> 30) & 3, 2, "4K TTBR1 granule");
+        assert_eq!(roots[3] & 3, 3, "private context leaf exists");
+        assert_eq!((roots[3] >> 6) & 3, 0, "EL1-only context");
+        assert_eq!(roots[4], 0, "user root has no context alias");
+        roots
+    }
+    let executor = Executor::new().unwrap();
+    let original = roots(&executor);
+    let other = std::thread::spawn(|| roots(&Executor::new().unwrap()))
+        .join()
+        .unwrap();
+    assert_ne!(original[1], other[1], "different private upper roots");
+    assert_ne!(
+        original[3] & 0x0000fffffffff000,
+        other[3] & 0x0000fffffffff000,
+        "different private mailboxes"
+    );
+}
+#[test]
+#[ignore = "requires Hypervisor entitlement and Apple Silicon"]
 fn el0_cannot_read_write_or_execute_the_private_context() {
     let mut e = Executor::new().unwrap();
     for address in [VECTOR_VA + 0xc000, VECTOR_VA + 0xd000, VECTOR_VA + 0xf000] {

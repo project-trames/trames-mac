@@ -179,6 +179,10 @@ impl Bridge {
         }
     }
     pub fn attach(&self, server: Server, clipboard_enabled: bool) {
+        if let Err(error) = server.server_side_decorations(true) {
+            self.fail(error);
+            return;
+        }
         // Publish the real output before the first guest registry roundtrip.
         // Android HWC calibrates its immutable display density at that point.
         if let Err(error) = server.output_scale(0, self.initial_scale as i32) {

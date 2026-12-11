@@ -1221,7 +1221,7 @@ fn late_worker_revalidates_only_changed_chunks_after_journal_expiry() {
 fn private_arena_addresses_stay_linear_across_table_growth_and_release_without_ram_cache() {
     let executor = Executor::new().unwrap();
     let machine = executor.machine.clone();
-    let tables = crate::shared_tables::Tables::new(|| machine.control_page()).unwrap();
+    let tables = trames_aarch64::shared_tables::Tables::new(|| machine.control_page()).unwrap();
     let mut pages = Vec::new();
     let mut base = 0;
     for index in 0..256u64 {

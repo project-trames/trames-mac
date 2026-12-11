@@ -10,6 +10,7 @@ default = []
 diagnostics = []
 
 [dependencies]
+trames-aarch64 = { workspace = true }
 parking_lot = "=0.12.5"
 trames-engine = { workspace = true }
 trames-shared = { workspace = true }

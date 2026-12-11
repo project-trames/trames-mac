@@ -25,7 +25,7 @@ use machine::Machine;
 #[path = "space.rs"]
 mod space;
 use space::SharedSpace;
-use crate::shared_tables::Map;
+use trames_aarch64::shared_tables::Map;
 pub use machine::{
     paging_stats, pressure_interest, reclaim, reclaim_request, set_resident_limit,
     take_memory_pressure, PagingStats, Reclaim,

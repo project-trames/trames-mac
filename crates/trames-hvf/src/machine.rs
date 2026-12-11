@@ -40,7 +40,7 @@ pub(super) struct ControlPage {
 // implementation accesses its initialized words. No reference aliases walkers.
 unsafe impl Send for ControlPage {}
 unsafe impl Sync for ControlPage {}
-unsafe impl crate::shared_tables::TablePage for ControlPage {
+unsafe impl trames_aarch64::shared_tables::TablePage for ControlPage {
     fn physical_address(&self) -> u64 {
         self.gpa
     }

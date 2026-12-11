@@ -4,7 +4,7 @@ use super::{
     Error, Interrupt,
     machine::{ControlPage, Machine},
 };
-use crate::shared_tables::Tables;
+use trames_aarch64::shared_tables::Tables;
 use parking_lot::{Mutex, RwLock};
 use std::sync::{
     Arc,

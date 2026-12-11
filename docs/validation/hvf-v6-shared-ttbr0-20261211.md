@@ -1,7 +1,8 @@
 # v6 Stage 4A: shared HVF TTBR0 and ARM BBM
 
 2026-12-11. Implementation and affected correctness validation are complete.
-Release Geekbench comparison remains pending; no performance gate is claimed.
+The matched Release comparison passes the Mac Stage 4A gate: multi-core rises
+18.84% and reaches 88.32% of this host's current native result.
 Windows Stage4B aggregate/width failures remain open and are not relabelled.
 
 ## Ownership and execution
@@ -79,3 +80,107 @@ Cargo archive hashes and original notices; dependency versions are unchanged.
 [Hashed correctness evidence](hvf-v6-shared-ttbr0-20261211/correctness-evidence.sha256)
 contains source closure, accepted/published archives, initial failures, fixes,
 complete native output, cross-host checks and the formatting-only receipt.
+
+## Matched Release performance
+
+Geekbench **6.7.1**, Apple M6 **12 cores**, 24GiB, macOS 27.0.1. Both guest
+runs use the same existing Dev Debian store, all 12 CPUs, memory auto, unchanged
+normal GPU support and original Linux AArch64 workload. The host uses the same
+version's unmodified official macOS workload. Linux Preview versus macOS is a
+cross-OS comparison, not an identical executable. No CPU cap, third registry,
+extra environment, ETW, HVF diagnostics, trace or sustained sampler is used.
+Power observations are sparse; all recorded start/end samples show nominal
+thermal state and low power mode OFF. No concurrent compiler or benchmark runs.
+
+The private-table control overlays only the original eight HVF implementation
+files from `e69395c` into the same checkout, keeping the final Cargo manifest,
+lockfile, Runtime and native driver. It is built/installed by the normal Dev
+scripts, then all shared source bytes are restored and the shared Release is
+built/installed. Source receipts preserve this precisely; the control is not
+mislabelled as a clean historical checkout. Both contain the same checksum-
+verified native MoltenVK static library; hardware GPU support was not disabled
+to complete the build. Guest runs enable normal metrics in both variants;
+native has no Trames metrics. All 32 workload announcements complete and all
+three processes exit zero and upload successfully.
+
+| Run | Single | Multi | Full command elapsed |
+|---|---:|---:|---:|
+| [Private TTBR0 A](https://browser.geekbench.com/v6/cpu/19583292) | 4348 | 15322 | 257.278 s |
+| [Shared TTBR0 B](https://browser.geekbench.com/v6/cpu/19583325) | 4386 | 18209 | 231.057 s |
+| [Native macOS](https://browser.geekbench.com/v6/cpu/19583337) | 4577 | 20616 | 230.218 s |
+
+Official result tables are visibly verified using native Firefox accessibility,
+including all single/multi component scores. No score is inferred from elapsed
+or upload time. Shared versus private: **+0.87% single, +18.84% multi**. Shared
+versus this current native result: **95.83% single, 88.32% multi**. The Mac Stage
+4A full-suite/significant-multi-uplift gate and ideal >=80% multi target pass.
+The current matched control is already 74.32% of current native; the historical
+67.6% uses a different run and is not a causal A/B baseline. One sequential
+A/B/native set does not establish statistical confidence or eliminate all
+OS/compiler/scheduling differences. Full command duration includes upload and
+lifecycle, so it is not a substitute for the official scores.
+
+| Multi component | Private A | Shared B | Change | Native |
+|---|---:|---:|---:|---:|
+| File Compression | 11426 | 12227 | +7.01% | 14660 |
+| Navigation | 15146 | 16190 | +6.89% | 21123 |
+| HTML5 Browser | 19603 | 22417 | +14.35% | 24610 |
+| PDF Renderer | 13757 | 17890 | +30.04% | 20031 |
+| Photo Library | 16268 | 23191 | +42.56% | 24760 |
+| Clang | 35218 | 35162 | -0.16% | 33670 |
+| Text Processing | 3298 | 4906 | +48.76% | 5781 |
+| Asset Compression | 22324 | 25668 | +14.98% | 26897 |
+| Object Detection | 9202 | 17210 | +87.02% | 19325 |
+| Background Blur | 18757 | 19542 | +4.19% | 20677 |
+| Horizon Detection | 22353 | 23413 | +4.74% | 28239 |
+| Object Remover | 18457 | 18683 | +1.22% | 21591 |
+| HDR | 20621 | 20989 | +1.78% | 25323 |
+| Photo Filter | 10029 | 12371 | +23.35% | 18250 |
+| Ray Tracer | 23866 | 25706 | +7.71% | 27384 |
+| Structure from Motion | 20281 | 22294 | +9.93% | 22425 |
+
+Clang multi changes **-0.16%**, the only lower multi component in this pair;
+small single-component regressions are retained in the complete score JSON.
+In particular, a guest component beating native is not evidence of universal
+parity across different OS binaries. Object improves **87.02%**, while Text
+improves **48.76%**; neither result is reused as a Windows width claim.
+
+| Normal metrics | Private A | Shared B |
+|---|---:|---:|
+| Observed peak CPUs | 12 | 12 |
+| Syscalls | 3,595,208 | 3,255,102 |
+| mm checkpoint groups / spaces | 49,588 / 49,588 | 681 / 681 |
+| Checkpoint quiescence | 0.514620 s | 0.047733 s |
+| Checkpoint syscall phase | 24.192919 s | 0.032641 s |
+| Checkpoint rebuild phase | 0.673725 s | 0.075307 s |
+| Checkpoint resume phase | 0.472404 s | 0.005192 s |
+| Parallel-memory accounting | 0.911566 s | 1.908851 s |
+
+Checkpoint groups fall **98.63%**. These are Runtime's original group-duration
+scopes, not exclusive CPU time; disjoint groups may overlap, so their sum is not
+session wall time. Timed workloads execute different operation counts, so raw
+counts are observations rather than a fixed-work normalized microbenchmark.
+Parallel-memory accounting rises by 0.997285s and is retained, not hidden;
+this set does not isolate its cause. No extra sampling was added to explain it.
+EL0 cancellation's cold full-register exports remain the explicitly recorded
+cost above; the pure TLBI entry alone is not a claim that all exits are free.
+
+Exact executable SHA-256 identities:
+
+- Private A: `87612c065ef9138163ad8fc2b7824e346e582a48adb5fff3292618f909fd4770`.
+- Shared B: `56ac6b813e71c97e426979f8d37218422973b8dbe79e95a413158624d903e925`.
+- Native: `f82d24a42623019d4c1b349636278409b271e4384ffbb1293d6072dd90a1895c`.
+
+Shared B is built from clean Mac `6e3a87ef108500f81a69afbdcfa1b8f691d69495`
+and Runtime `a9f6bafb830c6fdb23fd2f76cb6df30324213d5c`, and remains installed
+in the existing Mac Dev channel. Source is restored exactly; all Dev guests
+finish stopped, with the same original all-CPU/memory-auto config. The later
+evidence commit changes documentation only; no repeat build or CPU suite is
+needed. Windows aggregate/width, active-peer latency and Firefox's 3s goal
+remain open in its own Stage 4B record; this Mac result does not close them.
+
+[Hashed performance evidence](hvf-v6-shared-ttbr0-20261211/performance-evidence.sha256)
+contains sanitized raw logs, all 96 component scores, comparison calculations,
+original metrics, official build/install output, source/restore/executable
+receipts, benchmark runner and native-driver restoration audit. Claim ownership
+URLs are excluded. Complete correctness evidence remains separately hashed.

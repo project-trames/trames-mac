@@ -790,6 +790,9 @@ pub fn run(
             "WAYLAND_DISPLAY=wayland-0".into(),
             "GDK_BACKEND=wayland".into(),
         ]);
+        if !android_init {
+            envp.push(trames_wayland::NATIVE_DECORATION_ENV.into());
+        }
     }
     if init.is_some() {
         envp.extend([
@@ -797,7 +800,7 @@ pub fn run(
             "NOTIFY_SOCKET=/run/host/notify".into(),
         ]);
         if server.is_some() {
-            super::systemd::file(&mut vfs, b"/run/systemd/system/console-getty.service.d/60-wayland.conf", b"[Service]\nEnvironment=XDG_RUNTIME_DIR=/run/user/0 WAYLAND_DISPLAY=wayland-0 GDK_BACKEND=wayland\n")?;
+            super::systemd::file(&mut vfs, b"/run/systemd/system/console-getty.service.d/60-wayland.conf", format!("[Service]\nEnvironment=XDG_RUNTIME_DIR=/run/user/0 WAYLAND_DISPLAY=wayland-0 GDK_BACKEND=wayland {}\n", if android_init { "" } else { trames_wayland::NATIVE_DECORATION_ENV }).as_bytes())?;
         }
     }
     if init.is_none() && !android_init {

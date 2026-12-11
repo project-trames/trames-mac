@@ -108,8 +108,8 @@ impl SharedSpace {
             .tables
             .synchronize(memory, changes.as_deref(), || self.machine.control_page())
             .map_err(|_| Error::Unsupported("ARM shared table preparation"))?;
-        for address in stats.code {
-            self.machine.publish_code(address)?;
+        for owner in stats.code {
+            self.machine.publish_code(owner.physical_address())?;
         }
         #[cfg(test)]
         {

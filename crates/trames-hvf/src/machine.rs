@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! One process VM, sparse pageable physical granules, and scoped host borrows.
 use super::*;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{
     atomic::{AtomicU64, AtomicU8, Ordering},
     Condvar, Mutex, Weak,
@@ -23,6 +24,41 @@ unsafe extern "C" {
     fn trames_hvf_reserve_arena(vm: *mut c_void, length: usize) -> u64;
     fn trames_hvf_release_arena(vm: *mut c_void, gpa: u64);
     fn trames_hvf_protect(gpa: u64, length: usize, flags: u32) -> i32;
+}
+unsafe extern "C" {
+    fn trames_hvf_control_create(vm: *mut c_void, gpa: *mut u64, error: *mut i32) -> *mut c_void;
+    fn trames_hvf_control_destroy(vm: *mut c_void, pointer: *mut c_void, gpa: u64);
+}
+/// A complete host granule, with one 4K stage-one table. The VM owns control
+/// storage rather than an executor; RAM pressure can never evict these pages.
+pub(super) struct ControlPage {
+    machine: Arc<Machine>,
+    pointer: NonNull<u64>,
+    gpa: u64,
+}
+// SAFETY: immutable allocation/GPA authority; only the aligned atomic table
+// implementation accesses its initialized words. No reference aliases walkers.
+unsafe impl Send for ControlPage {}
+unsafe impl Sync for ControlPage {}
+unsafe impl crate::shared_tables::TablePage for ControlPage {
+    fn physical_address(&self) -> u64 {
+        self.gpa
+    }
+    fn pointer(&self) -> NonNull<u64> {
+        self.pointer
+    }
+}
+impl Drop for ControlPage {
+    fn drop(&mut self) {
+        // The table/domain owner proves withdrawal before releasing this handle.
+        unsafe {
+            trames_hvf_control_destroy(
+                self.machine.pointer.as_ptr(),
+                self.pointer.as_ptr().cast(),
+                self.gpa,
+            )
+        };
+    }
 }
 static MACHINE: Mutex<Option<Weak<Machine>>> = Mutex::new(None);
 static MACHINE_CHANGED: Condvar = Condvar::new();
@@ -103,6 +139,20 @@ impl Machine {
         });
         *global = Some(Arc::downgrade(&vm));
         Ok(vm)
+    }
+    pub fn control_page(self: &Arc<Self>) -> Result<ControlPage, Error> {
+        let mut gpa = 0;
+        let mut error = 0;
+        let pointer = NonNull::new(
+            unsafe { trames_hvf_control_create(self.pointer.as_ptr(), &mut gpa, &mut error) }
+                .cast(),
+        )
+        .ok_or(Error::Host(error))?;
+        Ok(ControlPage {
+            machine: self.clone(),
+            pointer,
+            gpa,
+        })
     }
     pub fn cpu(&self) -> Result<NonNull<c_void>, Error> {
         let mut error = 0;

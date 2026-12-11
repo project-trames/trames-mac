@@ -354,8 +354,7 @@ impl trames_engine::Cpu for Cpu {
         memory: &mut Memory,
         registry: &mut trames_memory::parallel::Registry,
     ) -> Result<(), MemoryError> {
-        registry.use_hardware();
-        memory.prepare_hardware()
+        Executor::prepare_memory(memory, registry)
     }
     fn prepare_hardware_view(view: &mut View) {
         view.enable_hardware();

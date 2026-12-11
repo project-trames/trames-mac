@@ -385,4 +385,15 @@ _trames_hvf_sme_save:
     add x1, x1, x3
 9:  ret
 _trames_hvf_save_end:
+// Pure maintenance: no context load can precede clearing a reused ASID.
+.global _trames_hvf_flush_begin
+_trames_hvf_flush_begin:
+    dsb ishst
+    mrs x0, ttbr0_el1
+    and x0, x0, #0xffff000000000000
+    tlbi aside1is, x0
+    dsb ish
+    isb
+    hvc #0x544c
+    b _trames_hvf_flush_begin
 _trames_hvf_vectors_end:

@@ -7,6 +7,10 @@ mod macos;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 pub use macos::*;
 
+#[cfg(any(test, all(target_os = "macos", target_arch = "aarch64")))]
+#[cfg_attr(not(all(target_os = "macos", target_arch = "aarch64")), allow(dead_code))]
+mod shared_tables;
+
 pub const SUPPORTED: bool = cfg!(all(target_os = "macos", target_arch = "aarch64"));
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]

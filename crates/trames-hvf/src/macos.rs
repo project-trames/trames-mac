@@ -1,19 +1,19 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use std::{
-    collections::{BTreeMap, BTreeSet},
     ffi::c_void,
     marker::PhantomData,
     ptr::NonNull,
     rc::Rc,
-    sync::{Arc, Weak},
+    sync::Arc,
     time::Duration,
 };
 use trames_execution::{
+    run_request::{Requests, ORDINARY, MEMORY, TLB},
     Aarch64State, ExecutionExit, ExitReason, Features, InstructionCount, SmeState,
 };
 use trames_memory::{
     parallel::{Registry, View},
-    Access, CpuMemory, HardwarePageInfo, HardwareStorage, HardwareWait, Memory, MemoryError,
+    Access, CpuMemory, HardwareWait, Memory, MemoryError,
     PAGE_SIZE,
 };
 #[cfg(feature = "diagnostics")]
@@ -22,6 +22,10 @@ pub(crate) mod diagnostics;
 #[path = "machine.rs"]
 mod machine;
 use machine::Machine;
+#[path = "space.rs"]
+mod space;
+use space::SharedSpace;
+use crate::shared_tables::Map;
 pub use machine::{
     paging_stats, pressure_interest, reclaim, reclaim_request, set_resident_limit,
     take_memory_pressure, PagingStats, Reclaim,
@@ -48,12 +52,9 @@ unsafe extern "C" {
     fn trames_hvf_request_exit(cpu: u64) -> i32;
 
     fn trames_hvf_max_vcpus() -> u32;
-    fn trames_hvf_space_current(host: *mut c_void) -> *mut c_void;
-    fn trames_hvf_space_create(host: *mut c_void, error: *mut i32) -> *mut c_void;
-    fn trames_hvf_space_select(host: *mut c_void, space: *mut c_void) -> i32;
-    fn trames_hvf_space_destroy(host: *mut c_void, space: *mut c_void) -> i32;
-    fn trames_hvf_page(host: *mut c_void, va: u64, gpa: u64, flags: u32) -> i32;
-    fn trames_hvf_block(host: *mut c_void, va: u64, gpa: u64, flags: u32) -> i32;
+    fn trames_hvf_select_root(host: *mut c_void, root: u64) -> i32;
+    fn trames_hvf_flush_user(host: *mut c_void) -> i32;
+    fn trames_hvf_cpu_slot(host: *mut c_void) -> u32;
     fn trames_hvf_map(host: *mut c_void, memory: *mut c_void, gpa: u64, size: usize) -> i32;
     fn trames_hvf_unmap(host: *mut c_void, gpa: u64, size: usize) -> i32;
     fn trames_hvf_icache(memory: *mut c_void, size: usize);
@@ -180,96 +181,13 @@ fn check(value: i32) -> Result<(), Error> {
         Err(Error::Host(value))
     }
 }
-struct Page {
-    storage: Weak<dyn HardwareStorage>,
-    gpa: u64,
-    info: HardwarePageInfo,
-    write: Option<trames_memory::HardwareWriteFrame>,
-}
-// Bound inactive metadata without retaining guest RAM. Each worker keeps one
-// ASID, flushing it on root changes; cached roots never consume extra ASIDs.
-const CACHED_SPACES: usize = 8;
-const CACHED_PAGES: usize = 131_072;
-struct CachedChunk {
-    pages: usize,
-    version: Option<u64>,
-}
-struct Block {
-    storage: Weak<dyn trames_memory::HardwareRange>,
-    version: Option<u64>,
-}
-struct AddressSpace {
-    blocks: BTreeMap<u64, Block>,
-    host: NonNull<c_void>,
-    pages: BTreeMap<u64, Page>,
-    chunks: BTreeMap<u64, CachedChunk>,
-    version: Option<(u64, u64)>,
-    used: u64,
-    publications: BTreeMap<usize, u64>,
-    private_writable: usize,
-    write_epochs: BTreeMap<usize, (usize, Arc<std::sync::atomic::AtomicU64>)>,
-}
-impl AddressSpace {
-    fn remove_page(&mut self, va: u64) -> Option<Page> {
-        let page = self.pages.remove(&va)?;
-        let key = va / trames_memory::HARDWARE_MAPPING_CHUNK_SIZE;
-        let chunk = self.chunks.get_mut(&key).expect("cached page chunk");
-        chunk.pages -= 1;
-        if chunk.pages == 0 {
-            self.chunks.remove(&key);
-        }
-        Some(page)
-    }
-    fn track_write(
-        &mut self,
-        old: Option<trames_memory::HardwareWriteFrame>,
-        new: Option<trames_memory::HardwareWriteFrame>,
-    ) {
-        self.private_writable -=
-            usize::from(old.as_ref().is_some_and(|write| !write.needs_publication()));
-        self.private_writable +=
-            usize::from(new.as_ref().is_some_and(|write| !write.needs_publication()));
-        if let Some(epoch) = old.as_ref().and_then(|write| write.publication_epoch()) {
-            let key = Arc::as_ptr(epoch) as usize;
-            let entry = self
-                .write_epochs
-                .get_mut(&key)
-                .expect("tracked write epoch");
-            entry.0 -= 1;
-            if entry.0 == 0 {
-                self.write_epochs.remove(&key);
-            }
-        }
-        if let Some(epoch) = new.as_ref().and_then(|write| write.publication_epoch()) {
-            let key = Arc::as_ptr(epoch) as usize;
-            self.write_epochs
-                .entry(key)
-                .or_insert_with(|| (0, epoch.clone()))
-                .0 += 1;
-        }
-        if let Some((word, bit)) = old.as_ref().and_then(|write| write.publication_word()) {
-            let bits = self
-                .publications
-                .get_mut(&word)
-                .expect("tracked publication word");
-            *bits &= !bit;
-            if *bits == 0 {
-                self.publications.remove(&word);
-            }
-        }
-        if let Some((word, bit)) = new.as_ref().and_then(|write| write.publication_word()) {
-            *self.publications.entry(word).or_default() |= bit;
-        }
-    }
-}
 #[cfg(test)]
 #[derive(Default, Debug, Clone, Copy)]
 struct TranslationStats {
     faults: usize,
     inspections: usize,
     exports: usize,
-    updates: usize,
-    retired: usize,
+    withdrawals: usize,
     blocks: usize,
 }
 /// Cross-thread exit authority, separate from the !Send executor. The object
@@ -277,16 +195,45 @@ struct TranslationStats {
 /// it never covers guest execution, bytes or a native algorithm.
 pub struct Interrupt {
     cpu: std::sync::Mutex<Option<u64>>,
+    requested: Requests,
+}
+impl Interrupt {
+    fn request(&self, reason: u8) -> bool {
+        let running = self.requested.request(reason);
+        if running {
+            let _ = self.kick();
+        }
+        running
+    }
+    fn kick(&self) -> Result<(), Error> {
+        let cpu = self.cpu.lock().unwrap();
+        if let Some(cpu) = *cpu {
+            // SAFETY: the object lock excludes CPU destruction/ID reuse. The
+            // request belongs to this native run, never a later worker binding.
+            check(unsafe { trames_hvf_request_exit(cpu) })?;
+        }
+        Ok(())
+    }
+}
+impl trames_memory::TlbInterrupt for Interrupt {
+    type Error = Error;
+    fn request_tlb(&self) -> Result<bool, Error> {
+        let running = self.requested.request_tlb();
+        if running {
+            self.kick()?;
+        }
+        Ok(running)
+    }
+    fn running(&self) -> bool {
+        self.requested.running()
+    }
 }
 impl trames_engine::ExecutionInterrupt for Interrupt {
     fn request_exit(&self) {
-        let cpu = self.cpu.lock().unwrap();
-        if let Some(cpu) = *cpu {
-            // SAFETY: this retained identifier cannot be destroyed/reused
-            // while the object lock is held. HVF permits cross-thread requests.
-            // A failed optional kick falls back to the existing bounded timer.
-            let _ = unsafe { trames_hvf_request_exit(cpu) };
-        }
+        self.request(ORDINARY);
+    }
+    fn request_memory_exit(&self) {
+        self.request(MEMORY);
     }
 }
 
@@ -296,9 +243,12 @@ pub struct Executor {
     host: NonNull<c_void>,
     machine: Arc<Machine>,
     interrupt: Arc<Interrupt>,
-    spaces: BTreeMap<u64, AddressSpace>,
-    active: u64,
-    clock: u64,
+    current_space: Option<Arc<SharedSpace>>,
+    // Retain a previous root until a successful raw-root switch and real TLBI.
+    // On transport failure it survives until this executor destroys the CPU.
+    retiring_space: Option<Arc<SharedSpace>>,
+    acked_tlb_gen: u64,
+    slot: usize,
     #[cfg(test)]
     translations: TranslationStats,
     registry: Registry,
@@ -316,6 +266,7 @@ impl Executor {
         registry.use_hardware();
         let interrupt = Arc::new(Interrupt {
             cpu: std::sync::Mutex::new(Some(unsafe { trames_hvf_cpu_identifier(host.as_ptr()) })),
+            requested: Requests::default(),
         });
         #[cfg(feature = "diagnostics")]
         diagnostics::cpu_created(
@@ -326,23 +277,10 @@ impl Executor {
             host,
             machine,
             interrupt,
-            spaces: BTreeMap::from([(
-                0,
-                AddressSpace {
-                    host: NonNull::new(unsafe { trames_hvf_space_current(host.as_ptr()) })
-                        .expect("initial tables"),
-                    blocks: BTreeMap::new(),
-                    pages: BTreeMap::new(),
-                    chunks: BTreeMap::new(),
-                    version: None,
-                    used: 0,
-                    publications: BTreeMap::new(),
-                    write_epochs: BTreeMap::new(),
-                    private_writable: 0,
-                },
-            )]),
-            active: 0,
-            clock: 0,
+            current_space: None,
+            retiring_space: None,
+            acked_tlb_gen: 0,
+            slot: unsafe { trames_hvf_cpu_slot(host.as_ptr()) } as usize,
             #[cfg(test)]
             translations: TranslationStats::default(),
             registry,
@@ -373,350 +311,121 @@ impl Executor {
         unsafe { trames_hvf_register_stats(self.host.as_ptr(), &mut stats) };
         stats
     }
+    #[cfg(test)]
+    fn translation_stats(&self) -> TranslationStats {
+        let mut stats = self.translations;
+        if let Some(space) = &self.current_space {
+            stats.inspections = space.inspections.load(std::sync::atomic::Ordering::Relaxed);
+            stats.withdrawals = space.changes.load(std::sync::atomic::Ordering::Relaxed);
+        }
+        stats
+    }
     pub fn features(&self) -> Features {
         features()
     }
     pub fn mapped_bytes(&self) -> usize {
-        let granule = unsafe { libc::sysconf(libc::_SC_PAGESIZE) as u64 };
-        self.spaces
-            .values()
-            .flat_map(|space| space.pages.values())
-            .filter(|page| page.storage.strong_count() != 0)
-            .map(|p| p.gpa & !(granule - 1))
-            .collect::<BTreeSet<_>>()
-            .len()
-            * granule as usize
-            + self
-                .spaces
-                .values()
-                .flat_map(|s| s.blocks.values())
-                .filter(|b| b.storage.strong_count() != 0)
-                .count()
-                * trames_memory::HARDWARE_MAPPING_CHUNK_SIZE as usize
+        self.current_space
+            .as_ref()
+            .map_or(0, |space| space.tables.mapped_pages() * PAGE_SIZE as usize)
     }
     pub fn take_wait(&mut self) -> Option<Arc<HardwareWait>> {
         self.wait.take()
     }
-    fn flags(info: HardwarePageInfo) -> Result<u32, Error> {
-        if !info.permissions.read && info.permissions.write {
-            return Err(Error::Unsupported(
-                "hardware write-only page representation",
-            ));
-        }
-        Ok(u32::from(info.permissions.read)
-            | (u32::from(info.writable) << 1)
-            | (u32::from(info.permissions.execute) << 2))
+    pub fn prepare_memory(memory: &mut Memory, registry: &mut Registry) -> Result<(), MemoryError> {
+        SharedSpace::prepare(memory, registry)
     }
-    fn pte(&self, va: u64, gpa: u64, flags: u32) -> Result<(), Error> {
-        check(unsafe { trames_hvf_page(self.host.as_ptr(), va, gpa, flags) })
-    }
-    /// Retire stopped CPU aliases before a joined mapping change. Canonical
-    /// page owners retain their data; a surviving fork remains independent.
+    /// Withdraw a stopped original mm's aliases before its next execution.
     pub fn synchronize(&mut self, memory: &Memory) -> Result<(), Error> {
         if !memory.parallel_views_quiescent() {
             return Err(Error::Unsupported("active execution Views"));
         }
-        let identity = memory.instruction_identity().0;
-        if !self.spaces.contains_key(&identity) {
-            return Ok(());
-        }
-        self.activate(identity)?;
-        for &base in self.spaces[&identity].blocks.keys() {
-            check(unsafe { trames_hvf_block(self.host.as_ptr(), base, 0, 0) })?;
-        }
-        self.spaces.get_mut(&identity).unwrap().blocks.clear();
-        let addresses: Vec<_> = self.spaces[&identity].pages.keys().copied().collect();
-        for va in addresses {
-            self.pte(va, 0, 0)?;
-        }
-        let space = self.spaces.get_mut(&identity).unwrap();
-        space.pages.clear();
-        space.chunks.clear();
-        space.publications.clear();
-        space.private_writable = 0;
-        space.version = None;
-        Ok(())
-    }
-    fn activate(&mut self, identity: u64) -> Result<(), Error> {
-        if self.active != identity {
-            #[cfg(feature = "diagnostics")]
-            diagnostics::count(diagnostics::Count::RootSwitch, 1);
-            check(unsafe {
-                trames_hvf_space_select(self.host.as_ptr(), self.spaces[&identity].host.as_ptr())
-            })?;
-            self.active = identity;
-        }
-        self.clock = self.clock.wrapping_add(1);
-        self.spaces.get_mut(&identity).unwrap().used = self.clock;
-        Ok(())
-    }
-    fn select_view(&mut self, memory: &View) -> Result<(), Error> {
-        let identity = memory.instruction_identity().0;
-        if !self.spaces.contains_key(&identity) {
-            let space = if let Some(space) = self.spaces.remove(&0) {
-                space
-            } else {
-                let mut error = 0;
-                let host = unsafe { trames_hvf_space_create(self.host.as_ptr(), &mut error) };
-                check(error)?;
-                AddressSpace {
-                    host: NonNull::new(host).ok_or(Error::Host(-1))?,
-                    blocks: BTreeMap::new(),
-                    pages: BTreeMap::new(),
-                    chunks: BTreeMap::new(),
-                    version: None,
-                    used: 0,
-                    publications: BTreeMap::new(),
-                    write_epochs: BTreeMap::new(),
-                    private_writable: 0,
-                }
-            };
-            self.spaces.insert(identity, space);
-        }
-        self.activate(identity)?;
-        // Evict only inactive roots. They retain weak physical aliases and must
-        // be revalidated before selection; evicting metadata cannot pin RAM.
-        while self.spaces.len() > CACHED_SPACES
-            || self.spaces.values().map(|s| s.pages.len()).sum::<usize>() > CACHED_PAGES
-        {
-            let Some((&oldest, space)) = self
-                .spaces
-                .iter()
-                .filter(|(id, _)| **id != identity)
-                .min_by_key(|(_, s)| s.used)
-            else {
-                break;
-            };
-            check(unsafe { trames_hvf_space_destroy(self.host.as_ptr(), space.host.as_ptr()) })?;
-            self.spaces.remove(&oldest);
+        if let Some(space) = memory.execution_state::<SharedSpace>() {
+            let generation = space
+                .tables
+                .invalidate(
+                    0..<trames_execution::Aarch64Abi as trames_execution::GuestAbi>::ADDRESS_LIMIT,
+                    || space.machine.control_page(),
+                )
+                .map_err(|_| Error::Unsupported("ARM table withdrawal"))?;
+            space.complete(generation)?;
         }
         Ok(())
     }
-    fn synchronize_blocks(&mut self, memory: &View) -> Result<(), Error> {
-        let space = self.spaces.get_mut(&self.active).unwrap();
-        let version = memory.hardware_view_version();
-        if space.version.map(|v| v.0) == Some(version.0) {
-            return Ok(());
-        }
-        let mut retired = BTreeSet::new();
-        if let Some(changes) = space
-            .version
-            .and_then(|v| memory.hardware_mapping_ranges(v.0))
-        {
-            for change in changes {
-                let first = change.start & !(trames_memory::HARDWARE_MAPPING_CHUNK_SIZE - 1);
-                retired.extend(space.blocks.range(first..change.end).map(|(&a, _)| a));
-            }
-        } else {
-            retired.extend(space.blocks.iter().filter_map(|(&base, b)| {
-                (b.storage.strong_count() == 0
-                    || b.version != memory.hardware_mapping_chunk_version(base))
-                .then_some(base)
-            }));
-        }
-        for base in retired {
-            check(unsafe { trames_hvf_block(self.host.as_ptr(), base, 0, 0) })?;
-            space.blocks.remove(&base);
-        }
-        Ok(())
+    fn space(&self) -> &Arc<SharedSpace> {
+        self.current_space.as_ref().expect("prepared HVF mm")
     }
     fn synchronize_view(&mut self, memory: &View) -> Result<(), Error> {
-        #[cfg(feature = "diagnostics")]
-        let measured = diagnostics::start(diagnostics::Work::Sync);
-        self.select_view(memory)?;
-        self.synchronize_blocks(memory)?;
-        let version = memory.hardware_view_version();
-        let space = self.spaces.get_mut(&self.active).unwrap();
-        if space.version.map(|v| v.0) != Some(version.0) {
-            let (addresses, mut chunks): (Vec<_>, Vec<_>) = if let Some(changes) = space
-                .version
-                .and_then(|v| memory.hardware_mapping_ranges(v.0))
-            {
-                #[cfg(feature = "diagnostics")]
-                diagnostics::count(diagnostics::Count::Delta, 1);
-                let mut ranges: Vec<_> = changes.collect();
-                ranges.sort_unstable_by_key(|range| range.start);
-                let mut addresses = Vec::new();
-                let mut chunks = Vec::new();
-                let mut end = 0;
-                for range in ranges {
-                    let start = range.start.max(end);
-                    if start < range.end {
-                        addresses.extend(space.pages.range(start..range.end).map(|(&va, _)| va));
-                        let first = start / trames_memory::HARDWARE_MAPPING_CHUNK_SIZE;
-                        let last = (range.end - 1) / trames_memory::HARDWARE_MAPPING_CHUNK_SIZE;
-                        chunks.extend(space.chunks.range(first..=last).map(|(&key, _)| key));
-                    }
-                    end = end.max(range.end);
-                }
-                (addresses, chunks)
-            } else {
-                #[cfg(feature = "diagnostics")]
-                {
-                    diagnostics::count(diagnostics::Count::Fallback, 1);
-                    diagnostics::count(diagnostics::Count::ChunkChecks, space.chunks.len());
-                }
-                // A CPU can miss arbitrarily many updates while parked or
-                // running another mm. Compare persistent coarse stamps, then
-                // inspect leaves only in changed chunks. No history-length
-                // threshold may turn a tiny change into a full-mm page walk.
-                let chunks: Vec<_> = space
-                    .chunks
-                    .iter()
-                    .filter_map(|(&key, chunk)| {
-                        let base = key * trames_memory::HARDWARE_MAPPING_CHUNK_SIZE;
-                        (chunk.version != memory.hardware_mapping_chunk_version(base))
-                            .then_some(key)
-                    })
-                    .collect();
-                let mut addresses = Vec::new();
-                for &key in &chunks {
-                    let base = key * trames_memory::HARDWARE_MAPPING_CHUNK_SIZE;
-                    addresses.extend(
-                        space
-                            .pages
-                            .range(base..base + trames_memory::HARDWARE_MAPPING_CHUNK_SIZE)
-                            .map(|(&va, _)| va),
-                    );
-                }
-                (addresses, chunks)
-            };
-            #[cfg(feature = "diagnostics")]
-            diagnostics::count(diagnostics::Count::Inspect, addresses.len());
-            let mut retired = Vec::new();
-            for va in addresses {
-                let Some(page) = space.pages.get_mut(&va) else {
-                    continue;
-                };
-                #[cfg(test)]
-                {
-                    self.translations.inspections += 1;
-                }
-                let info = memory.hardware_page_info(va).ok();
-                let Some(info) = info.filter(|info| {
-                    page.storage.strong_count() != 0 && info.storage_id == page.info.storage_id
-                }) else {
-                    retired.push(va);
-                    continue;
-                };
-                let flags = Self::flags(info)?;
-                if flags != Self::flags(page.info)? {
-                    check(unsafe { trames_hvf_page(self.host.as_ptr(), va, page.gpa, flags) })?;
-                    #[cfg(test)]
-                    {
-                        self.translations.updates += 1;
-                    }
-                }
-                // Contents and code freshness do not change a translation.
-                if info.permissions.execute
-                    && (!page.info.permissions.execute
-                        || info.instruction_revision != page.info.instruction_revision
-                        || info.backing_version != page.info.backing_version)
-                {
-                    self.machine.publish_code(page.gpa)?;
-                }
-                let previous = page.write.take();
-                page.write = if info.writable {
-                    Some(memory.hardware_write_frame(va)?)
-                } else {
-                    None
-                };
-                page.info = info;
-                let write = page.write.clone();
-                space.track_write(previous, write);
-            }
-            #[cfg(feature = "diagnostics")]
-            diagnostics::count(diagnostics::Count::Retire, retired.len());
-            for va in retired {
-                check(unsafe { trames_hvf_page(self.host.as_ptr(), va, 0, 0) })?;
-                let old = space.remove_page(va).unwrap();
-                space.track_write(old.write, None);
-                #[cfg(test)]
-                {
-                    self.translations.retired += 1;
-                }
-            }
-            chunks.dedup();
-            for key in chunks {
-                if let Some(chunk) = space.chunks.get_mut(&key) {
-                    chunk.version = memory.hardware_mapping_chunk_version(
-                        key * trames_memory::HARDWARE_MAPPING_CHUNK_SIZE,
-                    );
-                }
-            }
+        let space = memory
+            .execution_state::<SharedSpace>()
+            .ok_or(Error::Unsupported("missing prepared HVF SharedSpace"))?;
+        space.ensure_prepared(memory)?;
+        if !Arc::ptr_eq(&space.machine, &self.machine) {
+            return Err(Error::Unsupported("HVF mm belongs to another VM"));
         }
-        // Conservative hardware dirty publication is once per joined epoch,
-        // rather than a page walk at every short syscall in that epoch.
-        if space.version != Some(version) {
-            if space.private_writable != 0
-                || !space.blocks.is_empty()
-                || !space.write_epochs.is_empty()
-            {
-                memory.mark_hardware_private_writes();
-            }
-            // Canonical imported data shares the original allocation epoch used
-            // by software reservations. Keep page hooks for code and writeback.
-            for (_, epoch) in space.write_epochs.values() {
-                epoch.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            }
-            for (&word, &bits) in &space.publications {
-                memory.mark_hardware_write_word(word, bits)?;
-            }
+        if self.retiring_space.is_some() {
+            return Err(Error::Unsupported("previous HVF root switch failed"));
         }
-        space.version = Some(version);
-        #[cfg(feature = "diagnostics")]
-        diagnostics::end(diagnostics::Work::Sync, measured);
+        if self
+            .current_space
+            .as_ref()
+            .is_none_or(|old| !Arc::ptr_eq(old, &space))
+        {
+            space.tlb.register(self.slot, &self.interrupt);
+            self.retiring_space = self.current_space.replace(space.clone());
+            let generation = space.tables.generation();
+            let switched =
+                check(unsafe { trames_hvf_select_root(self.host.as_ptr(), space.tables.root()) })
+                    .and_then(|()| check(unsafe { trames_hvf_flush_user(self.host.as_ptr()) }));
+            if let Err(error) = switched {
+                space.poison();
+                if let Some(old) = &self.retiring_space {
+                    old.poison();
+                }
+                return Err(error);
+            }
+            if let Some(old) = self.retiring_space.take() {
+                old.tlb.unregister(self.slot);
+            }
+            self.acked_tlb_gen = generation;
+            space.tlb.acknowledge(self.slot, generation);
+        }
+        self.service_shared(false)
+    }
+    fn service_shared(&mut self, force: bool) -> Result<(), Error> {
+        let requested = self.interrupt.requested.take_tlb();
+        let Some(space) = &self.current_space else {
+            return Ok(());
+        };
+        space.check()?;
+        let generation = space.tables.generation();
+        if force || requested || generation != self.acked_tlb_gen {
+            if let Err(error) = check(unsafe { trames_hvf_flush_user(self.host.as_ptr()) }) {
+                space.poison();
+                return Err(error);
+            }
+            self.acked_tlb_gen = generation;
+            space.tlb.acknowledge(self.slot, generation);
+        }
         Ok(())
     }
-    #[inline(never)]
-    fn try_native_range(&mut self, memory: &View, va: u64) -> Result<bool, Error> {
-        let error = std::cell::Cell::new(None);
-        // SAFETY: same hardware-only actor/retained canonical owner contract.
-        let range = unsafe {
-            memory.export_hardware_range(va, || {
-                self.machine.allocate_range().map_err(|e| {
-                    error.set(Some(e));
-                    MemoryError::BackingIo(5)
-                })
-            })
+    fn finish_mapping(&mut self, generation: u64) -> Result<(), Error> {
+        if generation == 0 {
+            return self.service_shared(false);
         }
-        .map_err(|e| error.take().unwrap_or(Error::Memory(e)))?;
-        if let Some(storage) = range {
-            let base = va & !(trames_memory::HARDWARE_MAPPING_CHUNK_SIZE - 1);
-            // Promotion after a partial permission edit can leave sparse
-            // leaf translations in this CPU's root. Withdraw those aliases
-            // before replacing the leaf table with one uniform block.
-            let leaves: Vec<_> = self.spaces[&self.active]
-                .pages
-                .range(base..base + trames_memory::HARDWARE_MAPPING_CHUNK_SIZE)
-                .map(|(&va, _)| va)
-                .collect();
-            for address in leaves {
-                self.pte(address, 0, 0)?;
-                let space = self.spaces.get_mut(&self.active).unwrap();
-                let old = space.remove_page(address).unwrap();
-                space.track_write(old.write, None);
-            }
-            check(unsafe {
-                trames_hvf_block(self.host.as_ptr(), base, storage.physical_address(), 3)
-            })?;
-            self.spaces.get_mut(&self.active).unwrap().blocks.insert(
-                base,
-                Block {
-                    storage: Arc::downgrade(&storage),
-                    version: memory.hardware_mapping_chunk_version(base),
-                },
-            );
-            memory.mark_hardware_private_writes();
-            #[cfg(test)]
-            {
-                self.translations.blocks += 1;
-            }
-            return Ok(true);
+        let space = self.space().clone();
+        let peers = space.tlb.request_peers(self.slot, generation)?;
+        space
+            .tlb
+            .wait_peers(&peers, generation, || self.service_shared(false))?;
+        self.service_shared(false)?;
+        // SAFETY: original issuer and all possible active walkers flushed;
+        // stopped/removed readers are behind mandatory preentry invalidation.
+        unsafe {
+            space.tables.reclaim(generation);
         }
-        Ok(false)
+        Ok(())
     }
-    fn fault(&mut self, memory: &View, event: &HostExit) -> Result<(), Error> {
+    fn fault(&mut self, memory: &mut View, event: &HostExit) -> Result<(), Error> {
         #[cfg(feature = "diagnostics")]
         diagnostics::count(diagnostics::Count::Fault, 1);
         #[cfg(test)]
@@ -759,147 +468,96 @@ impl Executor {
             return Err(MemoryError::Unmapped(event.address).into());
         }
         let va = (event.address & 0x00ff_ffff_ffff_ffff) & !(PAGE_SIZE - 1);
-        let block_base = va & !(trames_memory::HARDWARE_MAPPING_CHUNK_SIZE - 1);
-        if access != Access::Execute
-            && block_base != VECTOR_VA
-            && memory.hardware_ranges_enabled()
-            && self.machine.native_ranges_enabled()
-            && self.try_native_range(memory, va)?
-        {
-            return Ok(());
-        }
-        memory.check(event.address, 1, access)?;
-        // SAFETY: the scheduler admits every View in hardware mode and joins
-        // before coordinator mutation. Canonical exports gate all host borrows.
-        let allocation_error = std::cell::Cell::new(None);
-        let created = std::cell::Cell::new(false);
-        let exported = unsafe {
-            memory.export_hardware_page_with_mapping(
-                va,
-                access,
-                |bytes| {
-                    created.set(true);
-                    #[cfg(feature = "diagnostics")]
-                    diagnostics::count(
-                        if bytes.is_none() {
-                            diagnostics::Count::AllocateZero
-                        } else {
-                            diagnostics::Count::AllocateCopy
-                        },
-                        1,
-                    );
-                    self.machine.allocate(bytes).map_err(|error| {
-                        allocation_error.set(Some(error));
-                        MemoryError::BackingIo(5)
-                    })
-                },
-                |mapping| {
-                    created.set(true);
-                    #[cfg(feature = "diagnostics")]
-                    diagnostics::count(diagnostics::Count::ImportStorage, 1);
-                    self.machine.import(mapping).map_err(|error| {
-                        allocation_error.set(Some(error));
-                        MemoryError::BackingIo(5)
-                    })
-                },
-            )
-        };
-        let (storage, info) =
-            exported.map_err(|error| allocation_error.take().unwrap_or(Error::Memory(error)))?;
-        #[cfg(feature = "diagnostics")]
-        diagnostics::count(
-            if created.get() {
-                diagnostics::Count::FaultNewStorage
-            } else {
-                diagnostics::Count::FaultRetainedStorage
-            },
-            1,
-        );
-        self.install_page(memory, va, &storage, info)?;
-        if !created.get() {
-            // A migrated task already has canonical RAM. Fill only retained
-            // neighbors in a bounded 1MiB block; never fault in unused mappings.
-            let start = va & !((1 << 20) - 1);
-            for address in (start..start + (1 << 20)).step_by(PAGE_SIZE as usize) {
-                if (VECTOR_VA..VECTOR_VA + 65536).contains(&address)
-                    || self.spaces[&self.active].pages.contains_key(&address)
-                    || self.spaces[&self.active].blocks.contains_key(
-                        &(address & !(trames_memory::HARDWARE_MAPPING_CHUNK_SIZE - 1)),
-                    )
-                {
-                    continue;
+        loop {
+            let space = self.space().clone();
+            let mapped = memory.with_mapping_read(|memory| {
+                let mut chunk = space.tables.lock(va);
+                if let Some(generation) = chunk.pending() {
+                    return Ok(Map::Flush(generation));
                 }
-                if let Some((storage, info)) = memory.retained_hardware_page(address) {
-                    if info.permissions.read {
-                        self.install_page(memory, address, &storage, info)?;
-                        #[cfg(feature = "diagnostics")]
-                        diagnostics::count(diagnostics::Count::NeighborInstall, 1);
+                if chunk.satisfies(va, access) {
+                    return Ok(Map::Present);
+                }
+                let allocation_error = std::cell::Cell::new(None);
+                if access != Access::Execute
+                    && memory.hardware_ranges_enabled()
+                    && self.machine.native_ranges_enabled()
+                {
+                    // SAFETY: hardware-only View admission, retained canonical
+                    // RAM, mapping read gate and the original 2MiB shard guard.
+                    let range = unsafe {
+                        memory.export_hardware_range(va, || {
+                            self.machine.allocate_range().map_err(|error| {
+                                allocation_error.set(Some(error));
+                                MemoryError::BackingIo(5)
+                            })
+                        })
+                    }
+                    .map_err(|error| allocation_error.take().unwrap_or(Error::Memory(error)))?;
+                    if let Some(range) = range {
+                        let mapped = chunk
+                            .map_2m(
+                                va & !(trames_memory::HARDWARE_MAPPING_CHUNK_SIZE - 1),
+                                range,
+                                || self.machine.control_page(),
+                            )
+                            .map_err(|_| Error::Unsupported("ARM block admission"))?;
+                        #[cfg(test)]
+                        if mapped == Map::Installed {
+                            self.translations.blocks += 1;
+                        }
+                        chunk.set_version(memory.hardware_mapping_chunk_version(va));
+                        return Ok(mapped);
                     }
                 }
+                memory.check(event.address, 1, access)?;
+                // SAFETY: same original shared memory admission; the control
+                // table retains this canonical owner until acknowledged removal.
+                let exported = unsafe {
+                    memory.export_hardware_page_with_mapping(
+                        va,
+                        access,
+                        |bytes| {
+                            self.machine.allocate(bytes).map_err(|error| {
+                                allocation_error.set(Some(error));
+                                MemoryError::BackingIo(5)
+                            })
+                        },
+                        |mapping| {
+                            self.machine.import(mapping).map_err(|error| {
+                                allocation_error.set(Some(error));
+                                MemoryError::BackingIo(5)
+                            })
+                        },
+                    )
+                };
+                let (storage, info) = exported
+                    .map_err(|error| allocation_error.take().unwrap_or(Error::Memory(error)))?;
+                if info.permissions.execute {
+                    self.machine.publish_code(storage.physical_address())?;
+                }
+                // Register publication before a writable descriptor is visible.
+                let write = if info.writable {
+                    Some(memory.hardware_write_frame(va)?)
+                } else {
+                    None
+                };
+                space.record_write(va, write);
+                let mapped = chunk
+                    .map_4k(va, storage, info, || self.machine.control_page())
+                    .map_err(|_| Error::Unsupported("ARM page admission"))?;
+                #[cfg(test)]
+                if mapped == Map::Installed {
+                    self.translations.exports += 1;
+                }
+                chunk.set_version(memory.hardware_mapping_chunk_version(va));
+                Ok::<_, Error>(mapped)
+            })?;
+            match mapped {
+                Map::Flush(generation) => self.finish_mapping(generation)?,
+                Map::Installed | Map::Present => return self.service_shared(false),
             }
         }
-        Ok(())
-    }
-    fn install_page(
-        &mut self,
-        memory: &View,
-        va: u64,
-        storage: &Arc<dyn HardwareStorage>,
-        info: HardwarePageInfo,
-    ) -> Result<(), Error> {
-        let base = va & !(trames_memory::HARDWARE_MAPPING_CHUNK_SIZE - 1);
-        if self.spaces[&self.active].blocks.contains_key(&base) {
-            check(unsafe { trames_hvf_block(self.host.as_ptr(), base, 0, 0) })?;
-            self.spaces
-                .get_mut(&self.active)
-                .unwrap()
-                .blocks
-                .remove(&base);
-        }
-        let flags = Self::flags(info)?;
-        if info.permissions.execute {
-            self.machine.publish_code(storage.physical_address())?;
-        }
-        self.pte(va, storage.physical_address(), flags)?;
-        #[cfg(test)]
-        {
-            self.translations.exports += 1;
-        }
-        let write = if info.writable {
-            Some(memory.hardware_write_frame(va)?)
-        } else {
-            None
-        };
-        let space = self.spaces.get_mut(&self.active).unwrap();
-        let old = space.pages.insert(
-            va,
-            Page {
-                gpa: storage.physical_address(),
-                storage: Arc::downgrade(storage),
-                info,
-                write: write.clone(),
-            },
-        );
-        if old.is_none() {
-            let key = va / trames_memory::HARDWARE_MAPPING_CHUNK_SIZE;
-            space
-                .chunks
-                .entry(key)
-                .or_insert_with(|| CachedChunk {
-                    pages: 0,
-                    version: memory.hardware_mapping_chunk_version(va),
-                })
-                .pages += 1;
-        }
-        // Installing one leaf cannot acknowledge changes to other old leaves
-        // in the chunk. Only synchronize_view advances an existing stamp.
-        space.track_write(old.and_then(|page| page.write), write);
-        #[cfg(feature = "diagnostics")]
-        {
-            diagnostics::count(diagnostics::Count::Export, 1);
-            diagnostics::count(diagnostics::Count::PeakLeaves, space.pages.len());
-        }
-        Ok(())
     }
     pub fn run(
         &mut self,
@@ -907,7 +565,7 @@ impl Executor {
         memory: &mut Memory,
         quantum: Duration,
     ) -> Result<ExecutionExit, Error> {
-        memory.prepare_hardware()?;
+        SharedSpace::prepare(memory, &mut self.registry)?;
         let mut view = memory
             .parallel_view(&mut self.registry)
             .ok_or(Error::Unsupported("hardware view admission"))?;
@@ -1009,7 +667,7 @@ impl Executor {
         memory: &mut Memory,
         quantum: Duration,
     ) -> Result<ExecutionExit, Error> {
-        memory.prepare_hardware()?;
+        SharedSpace::prepare(memory, &mut self.registry)?;
         let mut view = memory
             .parallel_view(&mut self.registry)
             .ok_or(Error::Unsupported("hardware view admission"))?;
@@ -1025,7 +683,35 @@ impl Executor {
         memory: &mut View,
         quantum: Duration,
     ) -> Result<ExecutionExit, Error> {
+        let mut ran = false;
+        let result = self.run_memory(state, memory, quantum, &mut ran);
+        if let Some(space) = &self.current_space {
+            if result.is_err() {
+                space.tlb.notify();
+            }
+            if ran {
+                return space.publish(memory).and(result);
+            }
+        }
+        result
+    }
+    fn run_memory(
+        &mut self,
+        state: &mut Aarch64State,
+        memory: &mut View,
+        quantum: Duration,
+        ran: &mut bool,
+    ) -> Result<ExecutionExit, Error> {
         self.wait = None;
+        memory.refresh_mappings();
+        let requested = self.interrupt.requested.take();
+        self.service_shared(requested & TLB != 0)?;
+        if requested & !TLB != 0 {
+            return Ok(ExecutionExit {
+                reason: ExitReason::Yield,
+                instructions: InstructionCount::Unavailable,
+            });
+        }
         let retained = self.deadline.take();
         let requested = std::time::Instant::now() + quantum;
         let deadline = retained.map_or(requested, |end| end.min(requested));
@@ -1051,7 +737,18 @@ impl Executor {
             // timer and exact C register layout. No Rust slice spans this call.
             #[cfg(feature = "diagnostics")]
             let measured = diagnostics::start(diagnostics::Work::Run);
-            check(unsafe {
+            let requested = self.interrupt.requested.take();
+            self.service_shared(requested & TLB != 0)?;
+            if requested & !TLB != 0 {
+                return Ok(ExecutionExit {
+                    reason: ExitReason::Yield,
+                    instructions: InstructionCount::Unavailable,
+                });
+            }
+            let Some(running) = self.interrupt.requested.enter() else {
+                continue;
+            };
+            let run = unsafe {
                 trames_hvf_run(
                     self.host.as_ptr(),
                     state,
@@ -1060,12 +757,26 @@ impl Executor {
                     reuse_timer,
                     &mut event,
                 )
-            })?;
+            };
             #[cfg(feature = "diagnostics")]
             diagnostics::end(diagnostics::Work::Run, measured);
+            *ran = true;
+            drop(running);
+            check(run)?;
+            self.service_shared(false)?;
             continue_fault = false;
             match event.kind {
                 0 | 1 => {
+                    if event.kind == 0 {
+                        let requested = self.interrupt.requested.take();
+                        self.service_shared(requested & TLB != 0)?;
+                        if requested & !TLB == 0
+                            && self.acked_tlb_gen != 0
+                            && std::time::Instant::now() < deadline
+                        {
+                            continue;
+                        }
+                    }
                     // A hardware yield ends this quantum, not necessarily the
                     // worker assignment. Only a completed short call retains it.
                     if event.kind == 1 && self.assignment {
@@ -1131,6 +842,8 @@ impl Drop for Executor {
         diagnostics::cpu_destroying(unsafe { trames_hvf_cpu_identifier(self.host.as_ptr()) });
         *self.interrupt.cpu.lock().unwrap() = None;
         self.machine.destroy_cpu(self.host);
+        if let Some(space) = self.current_space.take() { space.tlb.unregister(self.slot); }
+        if let Some(space) = self.retiring_space.take() { space.tlb.unregister(self.slot); }
     }
 }
 

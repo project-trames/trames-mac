@@ -123,7 +123,7 @@ struct machine {
     void *vectors;
     pthread_mutex_t addresses;
     uint64_t next_gpa;
-    bool asids[256];
+    bool asids[65];
     struct free_gpa *free_gpas[3];
 };
 struct address_space {
@@ -153,6 +153,7 @@ extern const char trames_hvf_tlbi_begin[], trames_hvf_tlbi_end[];
 extern const char trames_hvf_resume_begin[], trames_hvf_resume_end[];
 extern const char trames_hvf_save_begin[], trames_hvf_save_end[];
 extern const char trames_hvf_resume_tail[];
+extern const char trames_hvf_flush_begin[];
 // Creator-thread page-table maintenance, not guest byte synchronization. A
 // existing leaf edit invalidates that VA (all levels); root changes, table
 // withdrawal and multiple different leaves retain full-ASID invalidation.
@@ -161,11 +162,6 @@ static void publish_tables(struct host *h) {
     // Translation faults cannot be cached. New invalid->valid descriptors need
     // publication, not TLBI; never weaken pending removal/root invalidation.
     if (h->maintenance==MAINTENANCE_NONE) h->maintenance=MAINTENANCE_PUBLISH;
-}
-static void dirty_page(struct host *h, uint64_t va) {
-    if (h->maintenance==MAINTENANCE_NONE || h->maintenance==MAINTENANCE_PUBLISH) {
-        h->tlb_address=va; h->maintenance=MAINTENANCE_VA;
-    } else if (h->maintenance==MAINTENANCE_VA && h->tlb_address!=va) dirty_all(h);
 }
 static uint64_t ticks(void) { return mach_absolute_time(); }
 static uint64_t frequency(void) { uint64_t n; __asm__ volatile("mrs %0,cntfrq_el0":"=r"(n)); return n; }
@@ -203,12 +199,29 @@ static void release_gpa(struct machine *m, uint64_t gpa, unsigned pool) {
 }
 uint64_t trames_hvf_reserve(struct machine *m) { return reserve_gpa(m,0,m->granule); }
 void trames_hvf_release(struct machine *m, uint64_t gpa) { release_gpa(m,gpa,0); }
+// Machine-owned, non-pageable control allocation. It never enters the guest
+// RAM allocator/reclaimer and is independent of the vCPU that creates it.
+void *trames_hvf_control_create(struct machine *m, uint64_t *gpa, int *error) {
+    void *memory=anonymous(m->granule);
+    if (!memory) { *error=-1; return NULL; }
+    *gpa=trames_hvf_reserve(m);
+    *error=(int)hv_vm_map(memory,*gpa,m->granule,HV_MEMORY_READ|HV_MEMORY_WRITE);
+    if (*error) { trames_hvf_release(m,*gpa); munmap(memory,m->granule); return NULL; }
+    return memory;
+}
+void trames_hvf_control_destroy(struct machine *m, void *memory, uint64_t gpa) {
+    // Failed unmap quarantines both the stable VA and GPA. Reusing either while
+    // HVF still has a stage-two mapping would be a host-memory safety bug.
+    if (hv_vm_unmap(gpa,m->granule)) return;
+    trames_hvf_release(m,gpa); munmap(memory,m->granule);
+}
+
 uint64_t trames_hvf_reserve_arena(struct machine *m, size_t length) { return reserve_gpa(m,1,length); }
 void trames_hvf_release_arena(struct machine *m, uint64_t gpa) { release_gpa(m,gpa,1); }
 uint64_t trames_hvf_reserve_range(struct machine *m) { return reserve_gpa(m,2,1<<21); }
 void trames_hvf_release_range(struct machine *m, uint64_t gpa) { release_gpa(m,gpa,2); }
-// A vCPU alone owns its address spaces. This index is metadata for cold page
-// installation/removal, not a lock or another guest memory-consistency layer.
+// The vCPU owns only its immutable private bootstrap controls. This index is
+// used before CPU creation and after destruction, never by shared user faults.
 static size_t table_bucket(uint64_t gpa, size_t granule, size_t capacity) {
     uint64_t slot=gpa/granule;
     slot^=slot>>17; slot*=UINT64_C(0x9e3779b97f4a7c15);
@@ -281,63 +294,8 @@ static uint64_t *leaf(struct host *h, uint64_t va, bool create) {
     }
     return &table[(va>>12)&511];
 }
-static int remove_page(struct host *h, uint64_t va) {
-    uint64_t *chain[4]={h->space->root}, gpas[4]={h->space->root_gpa}; unsigned indexes[3];
-    for (unsigned level=0; level<3; level++) {
-        indexes[level]=(unsigned)((va>>(39-level*9))&511);
-        uint64_t descriptor=chain[level][indexes[level]];
-        if (!(descriptor&1)) return 0;
-        if ((descriptor&3)!=3) return -1;
-        gpas[level+1]=descriptor&ADDRESS_MASK;
-        chain[level+1]=table_for(h,gpas[level+1]); if (!chain[level+1]) return -1;
-    }
-    chain[3][(va>>12)&511]=0; dirty_page(h,va);
-    for (unsigned level=3;level;level--) {
-        bool empty=true;
-        for (unsigned i=0;i<512;i++) if (chain[level][i]) {empty=false;break;}
-        if (!empty) break;
-        chain[level-1][indexes[level-1]]=0; dirty_all(h);
-        struct table *t=table_owner(h,gpas[level]);
-        if (!t) return -1;
-        hv_return_t e=hv_vm_unmap(t->gpa,h->granule); if (e) return (int)e;
-        if (t->previous) t->previous->next=t->next;
-        else h->space->tables=t->next;
-        if (t->next) t->next->previous=t->previous;
-        unindex_table(h,h->space,t);
-        trames_hvf_release(h->machine,t->gpa);munmap(t->memory,h->granule);free(t);
-    }
-    return 0;
-}
-// Uniform data-only 2MiB translations. No guest Linux kernel is involved.
-// Withdraw the complete block before installing any 4KiB exception.
-int trames_hvf_block(struct host *h, uint64_t va, uint64_t gpa, unsigned flags) {
-    if ((va&UINT64_C(0x1fffff)) || (gpa&UINT64_C(0x1fffff))) return -1;
-    uint64_t *table=h->space->root;
-    for (unsigned level=0;level<2;level++) {
-        unsigned index=(unsigned)((va>>(39-level*9))&511);
-        if (!(table[index]&1)) {
-            if (!flags) return 0;
-            uint64_t next; if (!new_table(h,&next)) return -1;
-            table[index]=next|3;
-        }
-        if ((table[index]&3)!=3) return -1;
-        table=table_for(h,table[index]&ADDRESS_MASK); if (!table) return -1;
-    }
-    uint64_t *p=&table[(va>>21)&511];
-    if ((*p&3)==3) return -1;
-    uint64_t value=0;
-    if (flags) {
-        if (flags!=3) return -1;
-        value=(gpa&ADDRESS_MASK)|1|(UINT64_C(1)<<11)|(UINT64_C(1)<<10)|(UINT64_C(3)<<8)|(UINT64_C(1)<<6)|(UINT64_C(3)<<53);
-    }
-    if (*p!=value) {
-        bool valid=(*p&1)!=0; *p=value;
-        if (valid) dirty_all(h); else publish_tables(h);
-    }
-    return 0;
-}
-int trames_hvf_page(struct host *h, uint64_t va, uint64_t gpa, unsigned flags) {
-    if (!flags) return remove_page(h,va);
+static int monitor_page(struct host *h, uint64_t va, uint64_t gpa, unsigned flags) {
+    if (!flags || h->cpu_created) return -2; // private bootstrap tables are immutable after CPU creation
     uint64_t *p=leaf(h,va,flags!=0);
     if (!p) return flags ? -1 : 0;
     // flags: read=1, write=2, execute=4, EL1-only=8.
@@ -348,15 +306,14 @@ int trames_hvf_page(struct host *h, uint64_t va, uint64_t gpa, unsigned flags) {
     if (!(flags&4) || !(flags&8)) descriptor|=UINT64_C(1)<<53;
     if (!(flags&4) || (flags&8)) descriptor|=UINT64_C(1)<<54;
     if (*p!=descriptor) {
-        bool valid=(*p&1)!=0; *p=descriptor;
-        if (valid) dirty_page(h,va); else publish_tables(h);
+        if (*p&1) return -2; // no valid-to-valid ARM descriptor replacement
+        *p=descriptor; publish_tables(h);
     }
     return 0;
 }
 
-// Address-space tables persist independently of the worker's current task.
-// One ASID remains allocated per vCPU. Switching roots always flushes that ASID
-// through the existing EL1 trampoline before EL0 resumes, including ASID reuse.
+// Only private bootstrap TTBR0/TTBR1 controls remain in this C owner.
+// User tables belong to the Rust per-mm Tables, independent of any host CPU.
 static int free_tables(struct host *h, struct address_space *space) {
     while (space->tables) {
         struct table *t=space->tables;
@@ -371,7 +328,7 @@ static int free_tables(struct host *h, struct address_space *space) {
     free(space->index); space->index=NULL; space->capacity=0;
     return 0;
 }
-struct address_space *trames_hvf_space_create(struct host *h, int *error) {
+static struct address_space *space_create(struct host *h, int *error) {
     struct address_space *space=calloc(1,sizeof(*space));
     if (!space) { *error=-1; return NULL; }
     struct address_space *previous=h->space;
@@ -382,22 +339,6 @@ struct address_space *trames_hvf_space_create(struct host *h, int *error) {
     if (*error) { free_tables(h,space); free(space); return NULL; }
     space->next=h->spaces; h->spaces=space;
     return space;
-}
-struct address_space *trames_hvf_space_current(struct host *h) { return h->space; }
-int trames_hvf_space_select(struct host *h, struct address_space *space) {
-    if (h->space==space) return 0;
-    hv_return_t error=hv_vcpu_set_sys_reg(h->cpu,HV_SYS_REG_TTBR0_EL1,space->root_gpa|((uint64_t)h->asid<<48));
-    if (error) return (int)error;
-    h->space=space; dirty_all(h);
-    return 0;
-}
-int trames_hvf_space_destroy(struct host *h, struct address_space *space) {
-    if (space==h->space) return -1;
-    struct address_space **link=&h->spaces;
-    while (*link && *link!=space) link=&(*link)->next;
-    if (!*link) return -1;
-    int error=free_tables(h,space); if (error) return error;
-    *link=space->next; free(space); return 0;
 }
 
 int trames_hvf_map(struct host *h, void *memory, uint64_t gpa, size_t size) {
@@ -482,7 +423,7 @@ struct host *trames_hvf_cpu_create(struct machine *m, int *error) {
     if (!h) { *error=-1; return NULL; }
     h->machine=m; h->granule=m->granule;
     pthread_mutex_lock(&m->addresses);
-    for (unsigned i=1;i<256;i++) if (!m->asids[i]) { m->asids[i]=true; h->asid=i; break; }
+    for (unsigned i=1;i<65;i++) if (!m->asids[i]) { m->asids[i]=true; h->asid=i; break; }
     pthread_mutex_unlock(&m->addresses);
     if (!h->asid) { *error=-1; goto fail; }
     h->context=anonymous(h->granule);
@@ -493,15 +434,15 @@ struct host *trames_hvf_cpu_create(struct machine *m, int *error) {
     h->context_mapped=true;
     // The monitor is a private upper-canonical TTBR1 root. User TTBR0
     // roots must never contain another executor's context or exception stack.
-    h->monitor=trames_hvf_space_create(h,error);
+    h->monitor=space_create(h,error);
     if (!h->monitor) goto fail;
     h->space=h->monitor;
     for (size_t offset=0; !*error && offset<h->granule; offset+=PAGE)
-        *error=trames_hvf_page(h,VECTOR_VA+offset,VECTOR_GPA+offset,1|4|8);
+        *error=monitor_page(h,VECTOR_VA+offset,VECTOR_GPA+offset,1|4|8);
     for (size_t offset=0; !*error && offset<sizeof(struct context); offset+=PAGE)
-        *error=trames_hvf_page(h,CONTEXT_VA+offset,h->context_gpa+offset,1|2|8);
+        *error=monitor_page(h,CONTEXT_VA+offset,h->context_gpa+offset,1|2|8);
     if (*error) goto fail;
-    h->space=trames_hvf_space_create(h,error);
+    h->space=space_create(h,error);
     if (!h->space) goto fail;
     *error=(int)hv_vcpu_create(&h->cpu,&h->exit,NULL); if (*error) goto fail;
     h->cpu_created=true;
@@ -685,6 +626,35 @@ static int finish_run(struct host *h, struct state *s, struct result *out,
 void trames_hvf_register_stats(struct host *h, struct register_stats *out) { *out=h->registers; }
 uint64_t trames_hvf_cpu_identifier(struct host *h) { return h->cpu; }
 int trames_hvf_request_exit(uint64_t cpu) { return (int)hv_vcpus_exit(&cpu,1); }
+unsigned trames_hvf_cpu_slot(struct host *h) { return h->asid-1; }
+int trames_hvf_select_root(struct host *h, uint64_t root) {
+    if ((root&~ADDRESS_MASK) || root>=(UINT64_C(1)<<40)) return -2;
+    return (int)hv_vcpu_set_sys_reg(h->cpu,HV_SYS_REG_TTBR0_EL1,root|((uint64_t)h->asid<<48));
+}
+// This entry reads no mailbox before TLBI: an ASID reused after destruction can
+// still cache a predecessor's private context. Only immutable vector code is
+// fetched before invalidation. The caller already owns the input/saved EL0 bank.
+int trames_hvf_flush_user(struct host *h) {
+    hv_return_t e;
+    h->ready=false;
+    if ((e=hv_vcpu_set_vtimer_mask(h->cpu,true)) ||
+        (e=hv_vcpu_set_reg(h->cpu,HV_REG_CPSR,0x3c5)) ||
+        (e=hv_vcpu_set_reg(h->cpu,HV_REG_PC,VECTOR_VA+(uint64_t)(trames_hvf_flush_begin-trames_hvf_vectors_begin)))) return (int)e;
+    for (unsigned attempt=0;attempt<4;attempt++) {
+        h->registers.entries++;
+        if ((e=hv_vcpu_run(h->cpu))) return (int)e;
+        if (h->exit->reason==HV_EXIT_REASON_EXCEPTION &&
+            h->exit->exception.syndrome>>26==0x16 &&
+            (h->exit->exception.syndrome&0xffff)==0x544c) {
+            h->maintenance=MAINTENANCE_NONE; h->context->invalidate=0;
+            h->registers.invalidations++; h->registers.full_invalidations++;
+            return 0;
+        }
+        if (h->exit->reason!=HV_EXIT_REASON_CANCELED && h->exit->reason!=HV_EXIT_REASON_VTIMER_ACTIVATED) return -2;
+    }
+    return -2;
+}
+
 
 int trames_hvf_run(struct host *h, struct state *s, uint64_t nanoseconds,
                     bool continue_fault, bool reuse_timer, struct result *out) {

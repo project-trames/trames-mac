@@ -2,7 +2,24 @@
 //! Run the signed test binary with --ignored --test-threads=1 on Apple Silicon.
 use super::*;
 use std::{sync::mpsc, time::Instant};
-use trames_memory::Permissions;
+use trames_memory::{Permissions, HardwareStorage};
+use std::collections::BTreeSet;
+fn shared(memory: &Memory) -> Arc<SharedSpace> { memory.execution_state().expect("prepared shared mm") }
+fn table_info() -> trames_memory::HardwarePageInfo {
+    trames_memory::HardwarePageInfo { permissions: Permissions::RW, storage_id: 1, backing_version: 0, instruction_revision: (0,0), exclusive: true, writable: true }
+}
+fn raw_map(e: &mut Executor, va: u64, storage: Arc<dyn HardwareStorage>) {
+    loop {
+        let space = e.space().clone();
+        let result = space.tables.lock(va).map_4k(va, storage.clone(), table_info(), || space.machine.control_page()).unwrap();
+        match result { Map::Flush(g) => e.finish_mapping(g).unwrap(), _ => break }
+    }
+}
+fn raw_unmap(e: &mut Executor, va: u64) {
+    let space = e.space().clone();
+    let generation = space.tables.invalidate(va..va+PAGE_SIZE, || space.machine.control_page()).unwrap();
+    e.finish_mapping(generation).unwrap();
+}
 fn memory() -> Memory {
     let mut memory = Memory::default();
     memory.map(0x10000, PAGE_SIZE, Permissions::RW).unwrap();
@@ -63,7 +80,7 @@ fn host_borrow_parks_hardware_and_fires_one_readiness_notification() {
     let mut memory = memory();
     let mut registry = Registry::default();
     registry.use_hardware();
-    memory.prepare_hardware().unwrap();
+    Executor::prepare_memory(&mut memory, &mut registry).unwrap();
     let mut view = memory.parallel_view(&mut registry).unwrap();
     view.enable_hardware();
     // SAFETY: all views use hardware mode, no pins, unpublished/native aliases.
@@ -315,22 +332,19 @@ fn warm_address_spaces_switch_without_reexport_or_page_walks() {
     b.write_array(0x20000, 1000u64.to_le_bytes()).unwrap();
     svc(&mut executor, &mut state(), &mut a);
     svc(&mut executor, &mut state(), &mut b);
-    let warm = executor.translations;
-    assert!(executor
-        .spaces
-        .values()
-        .all(|space| space.publications.is_empty() && space.private_writable == 1));
+    let warm = executor.translation_stats();
+    assert!(!shared(&a).has_writes() && !shared(&b).has_writes());
     for _ in 0..64 {
         svc(&mut executor, &mut state(), &mut a);
         svc(&mut executor, &mut state(), &mut b);
     }
     assert_eq!(u64::from_le_bytes(a.read_array(0x20000).unwrap()), 80);
     assert_eq!(u64::from_le_bytes(b.read_array(0x20000).unwrap()), 1065);
-    let after = executor.translations;
+    let after = executor.translation_stats();
     assert_eq!(after.exports, warm.exports, "{after:?}");
     assert_eq!(after.inspections, warm.inspections, "{after:?}");
-    assert_eq!(after.updates, warm.updates, "{after:?}");
-    assert_eq!(after.retired, warm.retired, "{after:?}");
+    assert_eq!(after.withdrawals, warm.withdrawals, "{after:?}");
+    assert_eq!(after.withdrawals, warm.withdrawals, "{after:?}");
 }
 
 #[test]
@@ -341,19 +355,19 @@ fn retained_roots_observe_code_protection_replacement_and_eviction() {
     let mut b = memory();
     svc(&mut executor, &mut state(), &mut a);
     svc(&mut executor, &mut state(), &mut b);
-    let old_gpa = executor.spaces[&a.instruction_identity().0].pages[&0x10000].gpa;
+    let old_gpa = shared(&a).tables.binding(0x10000).unwrap().0;
     a.protect(0x10000, PAGE_SIZE, Permissions::RW).unwrap();
     a.write_array(0x10004, 0x91000c21u32.to_le_bytes()).unwrap(); // add x1,x1,#3
     a.protect(0x10000, PAGE_SIZE, Permissions::RX).unwrap();
     svc(&mut executor, &mut state(), &mut a);
     assert_eq!(u64::from_le_bytes(a.read_array(0x20000).unwrap()), 19);
     assert_eq!(
-        executor.spaces[&a.instruction_identity().0].pages[&0x10000].gpa,
+        shared(&a).tables.binding(0x10000).unwrap().0,
         old_gpa
     );
-    let content = executor.translations;
+    let content = executor.translation_stats();
     assert_eq!(
-        content.retired, 0,
+        content.withdrawals, 0,
         "content-only changes retain translations"
     );
     a.protect(0x20000, PAGE_SIZE, Permissions::R).unwrap();
@@ -365,18 +379,18 @@ fn retained_roots_observe_code_protection_replacement_and_eviction() {
             ..
         }))
     ));
-    assert!(executor.translations.updates > content.updates);
+    assert!(executor.translation_stats().withdrawals > content.withdrawals);
     a.unmap(0x20000, PAGE_SIZE).unwrap();
     a.map(0x20000, PAGE_SIZE, Permissions::RW).unwrap();
     a.write_array(0x20000, 100u64.to_le_bytes()).unwrap();
     svc(&mut executor, &mut state(), &mut a);
     assert_eq!(u64::from_le_bytes(a.read_array(0x20000).unwrap()), 103);
-    assert!(executor.translations.retired > content.retired);
-    let pages_before = executor.translations.exports;
+    assert!(executor.translation_stats().withdrawals > content.withdrawals);
+    let pages_before = executor.translation_stats().exports;
     reclaim(u64::MAX).unwrap();
     svc(&mut executor, &mut state(), &mut b);
     assert_eq!(
-        executor.translations.exports, pages_before,
+        executor.translation_stats().exports, pages_before,
         "physical page-in keeps stage-one mappings"
     );
     assert_eq!(u64::from_le_bytes(b.read_array(0x20000).unwrap()), 17);
@@ -384,30 +398,22 @@ fn retained_roots_observe_code_protection_replacement_and_eviction() {
 
 #[test]
 #[ignore = "requires Hypervisor entitlement and Apple Silicon"]
-fn address_space_cache_is_bounded_and_does_not_retain_physical_ram() {
+fn shared_roots_follow_mm_ownership_and_cpu_detachment() {
     let mut executor = Executor::new().unwrap();
-    let mut memories: Vec<_> = (0..CACHED_SPACES + 4).map(|_| memory()).collect();
+    let mut memories: Vec<_> = (0..12).map(|_| memory()).collect();
     for expected in 16..19u64 {
         for memory in &mut memories {
             svc(&mut executor, &mut state(), memory);
-            assert_eq!(
-                u64::from_le_bytes(memory.read_array(0x20000).unwrap()),
-                expected
-            );
-            assert!(executor.spaces.len() <= CACHED_SPACES);
+            assert_eq!(u64::from_le_bytes(memory.read_array(0x20000).unwrap()), expected);
         }
     }
+    let roots: Vec<_> = memories.iter().map(|m| Arc::downgrade(&shared(m))).collect();
     drop(memories);
-    assert_eq!(
-        executor.mapped_bytes(),
-        0,
-        "dead weak aliases are not mapped RAM"
-    );
-    assert_eq!(
-        paging_stats().mapped_bytes,
-        0,
-        "cached PTE metadata must not own guest RAM"
-    );
+    assert_eq!(roots.iter().filter(|r| r.strong_count() != 0).count(), 1, "only selected mm remains leased");
+    assert!(executor.mapped_bytes() > 0, "selected native root retains physical owners");
+    drop(executor);
+    assert!(roots.iter().all(|r| r.upgrade().is_none()));
+    assert_eq!(paging_stats().mapped_bytes, 0, "CPU destruction detaches the final root");
 }
 
 #[test]
@@ -431,7 +437,7 @@ fn raw_host_reads_can_race_hardware_without_gate_or_torn_aligned_words() {
         .unwrap();
     let mut registry = Registry::default();
     registry.use_hardware();
-    memory.prepare_hardware().unwrap();
+    Executor::prepare_memory(&mut memory, &mut registry).unwrap();
     let mut view = memory.parallel_view(&mut registry).unwrap();
     view.enable_hardware();
     let reader = view.clone();
@@ -487,9 +493,9 @@ fn host_code_writes_publish_only_their_range_without_consumer_rescans() {
     memory
         .write_array(0x10004, 0xd4000001u32.to_le_bytes())
         .unwrap();
-    memory.prepare_hardware().unwrap();
     let mut registry = Registry::default();
     registry.use_hardware();
+    Executor::prepare_memory(&mut memory, &mut registry).unwrap();
     let mut view = memory.parallel_view(&mut registry).unwrap();
     view.enable_hardware();
     let mut writer = view.clone();
@@ -516,10 +522,10 @@ fn host_code_writes_publish_only_their_range_without_consumer_rescans() {
         assert_eq!(state.registers[0], expected);
     }
     assert_eq!(
-        executor.translations.inspections, 0,
+        executor.translation_stats().inspections, 0,
         "raw code writes publish at the producer"
     );
-    assert_eq!(executor.translations.exports, 1);
+    assert_eq!(executor.translation_stats().exports, 1);
     drop(writer);
     drop(view);
     memory.commit_parallel().unwrap();
@@ -538,20 +544,19 @@ fn one_mapping_change_checks_one_cached_page() {
         cpu.registers[0] = 0x40000 + page * PAGE_SIZE;
         svc(&mut executor, &mut cpu, &mut memory);
     }
-    let before = executor.translations;
+    let before = executor.translation_stats();
     memory.protect(0x4f000, PAGE_SIZE, Permissions::R).unwrap();
     let mut cpu = state();
     cpu.registers[0] = 0x40000;
     svc(&mut executor, &mut cpu, &mut memory);
-    let after = executor.translations;
+    let after = executor.translation_stats();
     assert_eq!(
         after.inspections - before.inspections,
         1,
         "single-range delta must not walk the image"
     );
     assert_eq!(after.exports, before.exports);
-    assert_eq!(after.retired, before.retired);
-    assert_eq!(after.updates - before.updates, 1);
+    assert_eq!(after.withdrawals - before.withdrawals, 1, "permission replacement uses BBM withdrawal");
 }
 
 #[test]
@@ -585,7 +590,7 @@ fn serial_and_worker_dispatch_keep_one_snapshot_registration_domain() {
         }
     });
     registry.use_hardware();
-    memory.prepare_hardware().unwrap();
+    Executor::prepare_memory(&mut memory, &mut registry).unwrap();
     drop(memory.parallel_view(&mut registry).unwrap());
     assert_eq!(registry.metrics.full_rebuilds, 1);
     for round in 0..8 {
@@ -642,20 +647,17 @@ fn private_writable_code_reuses_metadata_across_joined_epochs() {
         )
         .unwrap();
     svc(&mut executor, &mut state(), &mut memory);
-    let warm = executor.translations;
+    let warm = executor.translation_stats();
     let original = memory.hardware_page_info(0x10000).unwrap();
     for _ in 0..64 {
         svc(&mut executor, &mut state(), &mut memory);
         assert_eq!(memory.hardware_page_info(0x10000).unwrap(), original);
     }
-    assert!(executor
-        .spaces
-        .values()
-        .all(|space| space.publications.is_empty()));
-    assert_eq!(executor.translations.inspections, warm.inspections);
-    assert_eq!(executor.translations.exports, warm.exports);
-    assert_eq!(executor.translations.updates, warm.updates);
-    assert_eq!(executor.translations.retired, warm.retired);
+    assert!(!executor.space().has_writes());
+    assert_eq!(executor.translation_stats().inspections, warm.inspections);
+    assert_eq!(executor.translation_stats().exports, warm.exports);
+    assert_eq!(executor.translation_stats().withdrawals, warm.withdrawals);
+    assert_eq!(executor.translation_stats().withdrawals, warm.withdrawals);
     assert_eq!(u64::from_le_bytes(memory.read_array(0x20000).unwrap()), 80);
 }
 
@@ -703,9 +705,9 @@ fn guest_code_stores_use_guest_cache_maintenance_across_cpus() {
             .unwrap();
     }
     memory.protect(0x30000, PAGE_SIZE, Permissions::RX).unwrap();
-    memory.prepare_hardware().unwrap();
     let mut registry = Registry::default();
     registry.use_hardware();
+    Executor::prepare_memory(&mut memory, &mut registry).unwrap();
     let mut reader = memory.parallel_view(&mut registry).unwrap();
     reader.enable_hardware();
     let writer = reader.clone();
@@ -758,10 +760,7 @@ fn guest_code_stores_use_guest_cache_maintenance_across_cpus() {
                 .instruction_revision,
             revision
         );
-        assert!(executor
-            .spaces
-            .values()
-            .all(|space| space.publications.is_empty()));
+        assert!(!executor.space().has_writes());
     }
     drop(request);
     worker.join().unwrap();
@@ -979,17 +978,13 @@ fn sparse_page_table_growth_removal_and_reused_gpas_remain_exact() {
     const COUNT: u64 = 1024;
     let address = |index: u64| 0x2000_0000_0000 + index * (2 << 20);
     for index in 0..COUNT {
-        executor
-            .pte(address(index), a.physical_address(), 3)
-            .unwrap();
+        raw_map(&mut executor, address(index), a.clone());
     }
     for index in (0..COUNT).step_by(2) {
-        executor.pte(address(index), 0, 0).unwrap();
+        raw_unmap(&mut executor, address(index));
     }
     for index in (0..COUNT).rev().filter(|index| index % 2 == 0) {
-        executor
-            .pte(address(index), b.physical_address(), 3)
-            .unwrap();
+        raw_map(&mut executor, address(index), b.clone());
     }
     let mut expected = [41u64, 901];
     for index in (0..COUNT).map(|index| (index * 509) % COUNT) {
@@ -1001,7 +996,7 @@ fn sparse_page_table_growth_removal_and_reused_gpas_remain_exact() {
         assert_eq!(registers.registers[1], expected[which]);
     }
     for index in (0..COUNT).map(|index| (index * 509) % COUNT) {
-        executor.pte(address(index), 0, 0).unwrap();
+        raw_unmap(&mut executor, address(index));
     }
     let mut registers = state();
     registers.registers[0] = address(COUNT - 1);
@@ -1060,14 +1055,14 @@ fn migrating_workers_reuse_resident_translation_blocks_without_new_page_faults()
     let mut registers = state();
     registers.registers[0] = 0x40000;
     svc(&mut second, &mut registers, &mut memory);
-    let faults = second.translations.faults;
+    let faults = second.translation_stats().faults;
     for page in 1..64 {
         let mut registers = state();
         registers.registers[0] = 0x40000 + page * PAGE_SIZE;
         svc(&mut second, &mut registers, &mut memory);
         assert_eq!(registers.registers[1], 2);
     }
-    assert_eq!(second.translations.faults, faults);
+    assert_eq!(second.translation_stats().faults, faults);
     assert_eq!(paging_stats().backing_bytes, before);
     assert_eq!(memory.resident_bytes(), resident);
 }
@@ -1128,20 +1123,20 @@ fn large_untouched_vmas_do_not_rescan_unrelated_cached_hardware_pages() {
         state.registers[0] = 0x40000 + page * PAGE_SIZE;
         svc(&mut executor, &mut state, &mut memory);
     }
-    let before = executor.translations;
+    let before = executor.translation_stats();
     let resident = memory.resident_bytes();
     memory
         .map(0x100000, 8192 * PAGE_SIZE, Permissions::RW)
         .unwrap();
     svc(&mut executor, &mut state(), &mut memory);
-    assert_eq!(executor.translations.inspections, before.inspections);
+    assert_eq!(executor.translation_stats().inspections, before.inspections);
     assert_eq!(memory.resident_bytes(), resident);
     memory.unmap(0x100000, 8192 * PAGE_SIZE).unwrap();
     svc(&mut executor, &mut state(), &mut memory);
-    assert_eq!(executor.translations.inspections, before.inspections);
+    assert_eq!(executor.translation_stats().inspections, before.inspections);
     memory.protect(0x40000, PAGE_SIZE, Permissions::R).unwrap();
     svc(&mut executor, &mut state(), &mut memory);
-    assert_eq!(executor.translations.inspections, before.inspections + 1);
+    assert_eq!(executor.translation_stats().inspections, before.inspections + 1);
 }
 
 #[test]
@@ -1162,10 +1157,10 @@ fn late_worker_revalidates_only_changed_chunks_after_journal_expiry() {
             svc(&mut executor, &mut cpu, &mut memory);
         }
     }
-    let before = executor.translations;
+    let before = executor.translation_stats();
     let resident = memory.resident_bytes();
     let update_cold = |memory: &mut Memory, executor: &mut Executor| {
-        let previous = executor.spaces[&executor.active].version.unwrap().0;
+        let previous = executor.space().version.load(std::sync::atomic::Ordering::Relaxed);
         // The shared journal now retains 2048 entries. Assert real expiry so
         // this fixture cannot silently become another delta-path test.
         for i in 0..2056 {
@@ -1189,11 +1184,11 @@ fn late_worker_revalidates_only_changed_chunks_after_journal_expiry() {
     };
     update_cold(&mut memory, &mut executor);
     svc(&mut executor, &mut state(), &mut memory);
-    assert_eq!(executor.translations.inspections, before.inspections);
+    assert_eq!(executor.translation_stats().inspections, before.inspections);
     memory.protect(CHANGED, PAGE_SIZE, Permissions::R).unwrap();
     update_cold(&mut memory, &mut executor);
     svc(&mut executor, &mut state(), &mut memory);
-    assert_eq!(executor.translations.inspections, before.inspections + 64);
+    assert_eq!(executor.translation_stats().inspections, before.inspections + 64);
     let mut cpu = state();
     cpu.registers[0] = CHANGED;
     assert!(matches!(
@@ -1226,6 +1221,7 @@ fn late_worker_revalidates_only_changed_chunks_after_journal_expiry() {
 fn private_arena_addresses_stay_linear_across_table_growth_and_release_without_ram_cache() {
     let executor = Executor::new().unwrap();
     let machine = executor.machine.clone();
+    let tables = crate::shared_tables::Tables::new(|| machine.control_page()).unwrap();
     let mut pages = Vec::new();
     let mut base = 0;
     for index in 0..256u64 {
@@ -1237,14 +1233,14 @@ fn private_arena_addresses_stay_linear_across_table_growth_and_release_without_r
         }
         assert_eq!(page.physical_address(), base + index * PAGE_SIZE);
         // Each leaf allocates new page tables from the independent 16KiB pool.
-        executor
-            .pte(0x100000000 + index * (2 << 20), page.physical_address(), 3)
-            .unwrap();
+        tables.lock(0x100000000 + index * (2 << 20)).map_4k(0x100000000 + index * (2 << 20), page.clone(), table_info(), || machine.control_page()).unwrap();
         pages.push(page);
     }
     for index in 0..256u64 {
-        executor.pte(0x100000000 + index * (2 << 20), 0, 0).unwrap();
+        tables.invalidate(0x100000000 + index * (2 << 20)..0x100000000 + index * (2 << 20) + PAGE_SIZE, || machine.control_page()).unwrap();
     }
+    // SAFETY: these control tables were never selected by any native CPU.
+    unsafe { tables.reclaim(tables.generation()) };
     drop(pages);
     assert_eq!(machine.stats().mapped_bytes, 0);
     assert_eq!(machine.stats().backing_bytes, 0);
@@ -1280,7 +1276,7 @@ fn fresh_leaves_and_table_branches_publish_without_tlb_invalidation() {
         assert_eq!(cpu.registers[1], 1);
     }
     let after = executor.register_stats();
-    assert!(after.publications > before.publications);
+    assert_eq!(after.publications, before.publications, "fresh table publication completes on the host without an EL1 marker");
     assert_eq!(after.invalidations, before.invalidations);
     assert_eq!(after.full_invalidations, before.full_invalidations);
     assert_eq!(
@@ -1425,13 +1421,13 @@ fn native_range_has_one_fault_for_all_512_pages_and_sparse_real_residency() {
     for i in 1..512 {
         native_step(&mut executor, &mut memory, 0x200000 + i * PAGE_SIZE);
     }
-    assert_eq!(executor.translations.blocks, 1);
+    assert_eq!(executor.translation_stats().blocks, 1);
     assert_eq!(
-        executor.translations.faults, 2,
+        executor.translation_stats().faults, 2,
         "one code fault plus one complete data block"
     );
     assert_eq!(
-        executor.translations.exports, 1,
+        executor.translation_stats().exports, 1,
         "no page graph or individual exports for data"
     );
     for i in 0..512 {
@@ -1441,11 +1437,12 @@ fn native_range_has_one_fault_for_all_512_pages_and_sparse_real_residency() {
         );
     }
     memory.unmap(0x200000, 1 << 21).unwrap();
+    Executor::prepare_memory(&mut memory, &mut executor.registry).unwrap();
     memory.reclaim_unused();
     assert_eq!(
         executor.machine.stats().native_range_bytes,
         0,
-        "weak cached translations cannot retain RAM"
+        "quiesced edit reclaims withdrawn shared block owners"
     );
 }
 #[test]
@@ -1473,7 +1470,7 @@ fn native_block_partial_protection_unmap_discard_and_reuse_are_precise() {
             ..
         }))
     ));
-    assert!(executor.spaces[&executor.active].blocks.is_empty());
+    assert!(!executor.space().tables.binding(0x200000).unwrap().1);
     assert_eq!(memory.read_array::<8>(a).unwrap(), 1u64.to_le_bytes());
     memory.protect(a, PAGE_SIZE, Permissions::RW).unwrap();
     native_step(&mut executor, &mut memory, a);
@@ -1506,8 +1503,8 @@ fn native_range_fork_migration_and_pressure_keep_canonical_bytes() {
     let mut second = Executor::new().unwrap();
     native_step(&mut second, &mut memory, 0x3ff000);
     assert_eq!(
-        second.translations.blocks, 1,
-        "migrated CPU reuses the complete canonical range"
+        second.translation_stats().blocks, 0,
+        "migrated CPU reuses the original shared page table without faults"
     );
     assert!(reclaim(u64::MAX).unwrap() >= 1 << 21);
     native_step(&mut second, &mut memory, 0x200000);
@@ -1548,14 +1545,12 @@ fn native_blocks_promote_after_sparse_leaf_permission_exceptions() {
             ..
         }))
     ));
-    assert!(!executor.spaces[&executor.active].pages.is_empty());
+    assert!(executor.space().tables.mapped_pages() != 0);
     memory.protect(0x200000, 1 << 21, Permissions::RW).unwrap();
     native_step(&mut executor, &mut memory, 0x210000);
-    assert_eq!(executor.translations.blocks, 2);
-    assert_eq!(executor.spaces[&executor.active].blocks.len(), 1);
-    assert!(!executor.spaces[&executor.active]
-        .pages
-        .contains_key(&0x200000));
+    assert_eq!(executor.translation_stats().blocks, 2);
+    assert_eq!(usize::from(executor.space().tables.binding(0x200000).unwrap().1), 1);
+    assert!(executor.space().tables.binding(0x200000).unwrap().1);
     native_step(&mut executor, &mut memory, 0x200000);
     assert_eq!(
         memory.read_array::<8>(0x200000).unwrap(),
@@ -1585,7 +1580,7 @@ fn explicit_resident_target_retains_granular_page_admission() {
         native_step(&mut executor, &mut memory, 0x200000 + i * PAGE_SIZE);
     }
     assert_eq!(
-        executor.translations.blocks, 0,
+        executor.translation_stats().blocks, 0,
         "an explicit working set keeps 16KiB reclamation granules"
     );
     assert!(paging_stats().mapped_bytes <= 8 << 20);
@@ -1631,13 +1626,15 @@ fn sparse_native_fork_describes_only_populated_host_granules() {
 
 #[test]
 #[ignore = "requires Hypervisor entitlement and Apple Silicon"]
-fn native_extents_rebind_without_retaining_the_old_vm_range_or_losing_accounting() {
+fn retained_mm_keeps_its_vm_and_native_range_until_the_last_root_detaches() {
     let mut first = Executor::new().unwrap();
     let mut memory = native_memory();
     native_step(&mut first, &mut memory, 0x200000);
     native_step(&mut first, &mut memory, 0x3ff000);
     let before = memory.resident_bytes();
-    drop(first); // no Machine owner: the next executor creates a new VM
+    let vm = Arc::downgrade(&first.machine);
+    drop(first); // the mm, rather than a dormant worker, owns its native root
+    assert!(vm.upgrade().is_some());
     let mut next = Executor::new().unwrap();
     for page in [0, 1, 2, 3, 508, 509, 510, 511] {
         native_step(&mut next, &mut memory, 0x200000 + page * PAGE_SIZE);
@@ -1657,10 +1654,14 @@ fn native_extents_rebind_without_retaining_the_old_vm_range_or_losing_accounting
     );
     assert_eq!(
         next.machine.stats().native_range_bytes,
-        0,
-        "old extents fall back to canonical pages"
+        1 << 21,
+        "the original mm retains its canonical native extent"
     );
     assert!(memory.resident_bytes() > 2 * PAGE_SIZE as usize);
+    drop(memory);
+    assert!(vm.upgrade().is_some(), "selected root still owns this VM");
+    drop(next);
+    assert!(vm.upgrade().is_none(), "last CPU detachment releases the VM");
 }
 
 #[path = "sme_tests.rs"]
@@ -1689,7 +1690,8 @@ fn cross_thread_cancel_before_entry_preserves_all_state_and_the_next_svc() {
         ExitReason::Yield
     );
     assert_eq!(state, original);
-    assert_eq!(executor.register_stats().cancellations, 1);
+    assert_eq!(executor.register_stats().cancellations, 0, "stopped requests do not enter HVF");
+    assert_eq!(executor.register_stats().entries, 0);
     assert_eq!(
         memory.read_array::<8>(0x20000).unwrap(),
         15u64.to_le_bytes()
@@ -1728,10 +1730,10 @@ fn cross_thread_cancel_returns_a_computing_cpu_and_preserves_its_register_bank()
             .reason,
         ExitReason::Yield
     );
-    let interrupt = executor.interrupt_handle();
+    let interrupt = executor.interrupt.clone();
     let worker = std::thread::spawn(move || {
         std::thread::sleep(Duration::from_millis(1));
-        interrupt.request_exit();
+        interrupt.request(ORDINARY)
     });
     assert_eq!(
         executor
@@ -1740,7 +1742,7 @@ fn cross_thread_cancel_returns_a_computing_cpu_and_preserves_its_register_bank()
             .reason,
         ExitReason::Yield
     );
-    worker.join().unwrap();
+    let admitted = worker.join().unwrap();
     // If the sender was descheduled through the timer, consume its latched
     // request on the next entry. No timing threshold decides correctness.
     if executor.register_stats().cancellations == 0 {
@@ -1752,7 +1754,7 @@ fn cross_thread_cancel_returns_a_computing_cpu_and_preserves_its_register_bank()
             ExitReason::Yield
         );
     }
-    assert_eq!(executor.register_stats().cancellations, 1);
+    assert_eq!(executor.interrupt.requested.peek() & ORDINARY, 0, "ordinary request consumed on either admission path");
     assert_eq!(state.vectors, original.vectors);
     assert_eq!(state.tpidr_el0, original.tpidr_el0);
     for i in 0..31 {
@@ -1765,6 +1767,7 @@ fn cross_thread_cancel_returns_a_computing_cpu_and_preserves_its_register_bank()
     state.pc = 0x10008;
     svc(&mut executor, &mut state, &mut memory);
     assert_eq!(state.pc, 0x1000c);
+    assert_eq!(executor.register_stats().cancellations, u64::from(admitted), "exactly the admitted request reaches native cancellation, including a deferred exit");
 }
 
 #[test]
@@ -1984,8 +1987,7 @@ fn imported_data_epochs_coalesce_live_pages_but_code_and_retirement_keep_origina
     }
     assert_eq!(u64::from_le_bytes(memory.read_array(0x20000).unwrap()), 23);
     assert!(epoch.load(Ordering::Relaxed) >= 8);
-    assert!(executor.spaces.values().all(|s| s.publications.is_empty()));
-    assert!(executor.spaces.values().any(|s| s.write_epochs.len() == 1));
+    assert!(executor.space().has_writes(), "external allocation epoch retained");
     memory
         .protect(
             0x20000,
@@ -1997,7 +1999,7 @@ fn imported_data_epochs_coalesce_live_pages_but_code_and_retirement_keep_origina
         )
         .unwrap();
     svc(&mut executor, &mut state(), &mut memory);
-    assert!(executor.spaces.values().any(|s| !s.publications.is_empty()));
+    assert!(executor.space().has_writes(), "external/code publication retained");
     memory.unmap(0x20000, granule as u64).unwrap();
     memory
         .map(0x20000, granule as u64, Permissions::RW)
@@ -2005,10 +2007,7 @@ fn imported_data_epochs_coalesce_live_pages_but_code_and_retirement_keep_origina
     memory.write_array(0x20000, 100u64.to_le_bytes()).unwrap();
     svc(&mut executor, &mut state(), &mut memory);
     assert_eq!(u64::from_le_bytes(memory.read_array(0x20000).unwrap()), 101);
-    assert!(executor
-        .spaces
-        .values()
-        .all(|s| s.write_epochs.is_empty() && s.publications.is_empty()));
+    assert!(!executor.space().has_writes());
     assert_eq!(drops.load(Ordering::Relaxed), 1);
 }
 
@@ -2081,7 +2080,7 @@ fn worker_assignment_retains_deadline_across_svc_and_native_traps() {
     m.protect(0x10000, PAGE_SIZE, Permissions::RX).unwrap();
     let mut registry = Registry::default();
     registry.use_hardware();
-    m.prepare_hardware().unwrap();
+    Executor::prepare_memory(&mut m, &mut registry).unwrap();
     let mut view = m.parallel_view(&mut registry).unwrap();
     view.enable_hardware();
     let mut s = patterned_state(3);
@@ -2160,7 +2159,7 @@ fn assignment_charges_host_native_time_and_renews_after_finish() {
     let mut m = context_memory(0xd4000001);
     let mut registry = Registry::default();
     registry.use_hardware();
-    m.prepare_hardware().unwrap();
+    Executor::prepare_memory(&mut m, &mut registry).unwrap();
     let mut view = m.parallel_view(&mut registry).unwrap();
     view.enable_hardware();
     let mut s = state();
@@ -2192,4 +2191,217 @@ fn assignment_charges_host_native_time_and_renews_after_finish() {
         ExitReason::Syscall
     );
     e.finish_assignment();
+}
+
+#[test]
+#[ignore = "requires Hypervisor entitlement and Apple Silicon"]
+fn shared_ttbr0_live_bbm_preserves_all_cpu_banks_and_retires_old_ram() {
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+    use trames_memory::parallel::AnonymousEdit;
+    unsafe extern "C" {
+        fn trames_hvf_test_roots(host: *mut c_void, roots: *mut u64) -> i32;
+    }
+    const TARGET: u64 = 0x200000;
+    const OUTPUT: u64 = 0x800000;
+    let cpus = std::thread::available_parallelism()
+        .unwrap()
+        .get()
+        .min(max_parallel_cpus())
+        .min(20);
+    assert!(cpus >= 2);
+    let mut memory = native_memory();
+    let mut warm = Executor::new().unwrap();
+    native_step(&mut warm, &mut memory, TARGET);
+    drop(warm);
+    memory.protect(0x10000, PAGE_SIZE, Permissions::RW).unwrap();
+    // ldr x1,[x0]; str x1,[x2]; b -8. All other GPR/SIMD bits are canaries.
+    for (i, word) in [0xf9400001u32, 0xf9000041, 0x17fffffe]
+        .into_iter()
+        .enumerate()
+    {
+        memory
+            .write_array(0x10000 + i as u64 * 4, word.to_le_bytes())
+            .unwrap();
+    }
+    memory.protect(0x10000, PAGE_SIZE, Permissions::RX).unwrap();
+    memory
+        .map(OUTPUT, cpus as u64 * PAGE_SIZE, Permissions::RW)
+        .unwrap();
+    let mut registry = Registry::default();
+    Executor::prepare_memory(&mut memory, &mut registry).unwrap();
+    let space = shared(&memory);
+    let machine = space.machine.clone();
+    assert!(
+        space.tables.binding(TARGET).unwrap().1,
+        "start from a real shared 2MiB block"
+    );
+    let mut control = memory.parallel_view(&mut registry).unwrap();
+    control.enable_hardware();
+    let mut outputs = Vec::new();
+    for i in 0..cpus {
+        // SAFETY: canonical hardware-only admission, no safe byte borrow spans
+        // execution. Retained output owners keep aligned raw atomic words live.
+        let (storage, _) = unsafe {
+            control.export_hardware_page(OUTPUT + i as u64 * PAGE_SIZE, Access::Write, |bytes| {
+                machine
+                    .allocate(bytes)
+                    .map_err(|_| MemoryError::BackingIo(5))
+            })
+        }
+        .unwrap();
+        unsafe { &*storage.pointer().cast::<AtomicU64>() }.store(u64::MAX, Relaxed);
+        outputs.push(storage);
+    }
+    let (ready, started) = mpsc::channel();
+    let mut workers = Vec::new();
+    for i in 0..cpus {
+        let mut view = control.clone();
+        let ready = ready.clone();
+        workers.push(std::thread::spawn(move || {
+            let mut executor = Executor::new().unwrap();
+            let interrupt = executor.interrupt.clone();
+            let mut cpu = patterned_state(i as u64 + 1);
+            cpu.registers[0] = TARGET;
+            cpu.registers[2] = OUTPUT + i as u64 * PAGE_SIZE;
+            let expected = cpu.clone();
+            executor.synchronize_view(&view).unwrap();
+            let mut roots = [0; 5];
+            check(unsafe { trames_hvf_test_roots(executor.host.as_ptr(), roots.as_mut_ptr()) })
+                .unwrap();
+            ready.send((interrupt, roots)).unwrap();
+            let exit = executor.run_parallel(&mut cpu, &mut view, Duration::from_secs(5));
+            assert_eq!(exit.unwrap().reason, ExitReason::Yield);
+            let last = cpu.registers[1];
+            let pc = cpu.pc;
+            cpu.registers[1] = expected.registers[1];
+            cpu.pc = expected.pc;
+            assert_eq!(
+                cpu, expected,
+                "all GPR/SIMD/TLS/FP state after concurrent BBM"
+            );
+            assert!((0x10000..=0x10008).contains(&pc));
+            (view, last, executor.register_stats())
+        }));
+    }
+    drop(ready);
+    let mut interrupts = Vec::new();
+    let mut private_roots = BTreeSet::new();
+    for _ in 0..cpus {
+        let (interrupt, roots) = started.recv_timeout(Duration::from_secs(3)).unwrap();
+        assert_eq!(roots[0] & 0x0000fffffffff000, space.tables.root());
+        assert!(private_roots.insert(roots[1]));
+        interrupts.push(interrupt);
+    }
+    let admitted = Instant::now() + Duration::from_secs(2);
+    while !interrupts.iter().all(|i| i.requested.running()) {
+        assert!(
+            Instant::now() < admitted,
+            "all original native CPUs admitted"
+        );
+        std::thread::yield_now();
+    }
+    let mut generations = 0;
+    let mut old_owners = Vec::new();
+    for round in 1..=32u64 {
+        for edit in [
+            AnonymousEdit::Protect(Permissions::R),
+            AnonymousEdit::Protect(Permissions::RW),
+            AnonymousEdit::Discard,
+        ] {
+            memory
+                .edit_anonymous_live(TARGET, PAGE_SIZE, edit)
+                .expect("HVF must accept live original-mm edits")
+                .unwrap();
+            generations += 1;
+        }
+        let owner = control.with_mapping_read(|view| {
+            // SAFETY: same mapping read gate and original canonical ownership
+            // as production faults; no PTE is installed by this test producer.
+            unsafe {
+                view.export_hardware_page(TARGET, Access::Write, |bytes| {
+                    machine
+                        .allocate(bytes)
+                        .map_err(|_| MemoryError::BackingIo(5))
+                })
+            }
+            .unwrap()
+            .0
+        });
+        // Hardware and host aligned words share the ISA's ordinary atomicity;
+        // no &mut byte slice or software read loan aliases this publication.
+        unsafe { &*owner.pointer().cast::<AtomicU64>() }.store(round, Relaxed);
+        old_owners.push(Arc::downgrade(&owner));
+        drop(owner);
+        let observed = Instant::now() + Duration::from_secs(2);
+        while !outputs
+            .iter()
+            .all(|p| unsafe { &*p.pointer().cast::<AtomicU64>() }.load(Relaxed) == round)
+        {
+            assert!(
+                Instant::now() < observed,
+                "every CPU must observe post-discard generation {round}"
+            );
+            std::thread::yield_now();
+        }
+    }
+    for interrupt in &interrupts {
+        trames_execution::ExecutionInterrupt::request_exit(interrupt.as_ref());
+    }
+    let mut stats = Vec::new();
+    for worker in workers {
+        let (view, last, counts) = worker.join().unwrap();
+        assert_eq!(last, 32);
+        drop(view);
+        stats.push(counts);
+    }
+    assert!(space.tables.retired_count() == 0);
+    drop(control);
+    memory.commit_parallel().unwrap();
+    assert_eq!(memory.read_array::<8>(TARGET).unwrap(), 32u64.to_le_bytes());
+    assert!(
+        old_owners[..31].iter().all(|old| old.upgrade().is_none()),
+        "retired hardware and software owners release after the original scopes end"
+    );
+    eprintln!("HVF_BBM_STRESS cpus={cpus} edits={generations} shared_root={:#x} private_roots={} register_banks=31GPR+32SIMD PASS invalidations={} cold_exports={}",space.tables.root(),private_roots.len(),stats.iter().map(|s|s.full_invalidations).sum::<u64>(),stats.iter().map(|s|s.fallback).sum::<u64>());
+}
+
+#[test]
+#[ignore = "requires Hypervisor entitlement and Apple Silicon"]
+fn bbm_on_one_leaf_keeps_other_imported_write_epochs_published() {
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+    let mut memory = memory();
+    memory.map(0x40000, 16384, Permissions::RW).unwrap();
+    let mut epochs = Vec::new();
+    for address in [0x20000, 0x40000] {
+        let file = trames_shared::SharedFile::anonymous().unwrap();
+        file.set_len(16384).unwrap();
+        let epoch = Arc::new(AtomicU64::new(0));
+        // SAFETY: SharedMapping owns the complete initialized file allocation.
+        let mapping =
+            unsafe { trames_memory::SharedMapping::from_shared_file(file.map(0, 16384).unwrap()) }
+                .with_external_revision(epoch.clone());
+        memory.import_mapping(address, 16384, mapping).unwrap();
+        memory.write_array(address, 15u64.to_le_bytes()).unwrap();
+        epochs.push(epoch);
+    }
+    let mut executor = Executor::new().unwrap();
+    for address in [0x20000, 0x40000] {
+        let mut cpu = state();
+        cpu.registers[0] = address;
+        svc(&mut executor, &mut cpu, &mut memory);
+    }
+    let before = epochs[1].load(Relaxed);
+    memory.protect(0x20000, PAGE_SIZE, Permissions::R).unwrap();
+    let mut cpu = state();
+    cpu.registers[0] = 0x40000;
+    svc(&mut executor, &mut cpu, &mut memory);
+    assert_eq!(
+        epochs[1].load(Relaxed),
+        before + 1,
+        "unaffected writable leaf must keep its publication membership through BBM"
+    );
+    assert_eq!(
+        memory.read_array::<8>(0x40000).unwrap(),
+        17u64.to_le_bytes()
+    );
 }

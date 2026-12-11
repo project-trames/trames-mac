@@ -1027,6 +1027,7 @@ version = "1.5.5"
 dependencies = [
  "cc",
  "libc",
+ "parking_lot",
  "trames-accel",
  "trames-engine",
  "trames-execution",

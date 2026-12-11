@@ -10,6 +10,7 @@ default = []
 diagnostics = []
 
 [dependencies]
+parking_lot = "=0.12.5"
 trames-engine = { workspace = true }
 trames-shared = { workspace = true }
 trames-accel = { workspace = true }

@@ -47,7 +47,7 @@ fn sme_syscall_and_cross_thread_migration_preserve_za_zt_and_tls() {
     );
     let mut registry = Registry::default();
     registry.use_hardware();
-    m.prepare_hardware().unwrap();
+    Executor::prepare_memory(&mut m, &mut registry).unwrap();
     let mut view = m.parallel_view(&mut registry).unwrap();
     view.enable_hardware();
     let mut s = state();
@@ -106,7 +106,7 @@ fn sme_timer_exit_preserves_streaming_vectors_and_predicates() {
     );
     let mut registry = Registry::default();
     registry.use_hardware();
-    m.prepare_hardware().unwrap();
+    Executor::prepare_memory(&mut m, &mut registry).unwrap();
     let mut view = m.parallel_view(&mut registry).unwrap();
     view.enable_hardware();
     let mut s = state();
@@ -148,7 +148,7 @@ fn sme_timer_exit_preserves_streaming_vectors_and_predicates() {
     );
     assert_eq!(s, before_cancel);
     assert_eq!(r.as_ref().unwrap(), &original);
-    assert_eq!(executor.register_stats().cancellations, 1);
+    assert_eq!(executor.register_stats().cancellations, 0, "stopped cancellation skips native entry");
     s.pc = 0x10000
         + (&raw const trames_sme_yield_finish as u64 - &raw const trames_sme_yield_begin as u64);
     std::thread::spawn(move || {

@@ -663,6 +663,19 @@ pub fn run(
     } else {
         None
     };
+    if interop.is_some() && vulkan && !android_init && !filesystem {
+        let bundle = std::env::current_exe()?
+            .parent()
+            .ok_or("missing executable directory")?
+            .join("../Resources/GuestVulkan");
+        // Custom static rootfs images may have no dynamic loader.
+        if bundle.is_dir()
+            && (vfs.stat_at(-100, trames_distro::MUSL_LOADER).is_ok()
+                ^ vfs.stat_at(-100, b"/lib/ld-linux-aarch64.so.1").is_ok())
+        {
+            trames_distro::prepare_vulkan_icd(&bundle, &mut vfs)?;
+        }
+    }
     if interop.is_some() {
         trames_distro::environment::install_cli_for(
             &mut vfs,

@@ -26,6 +26,25 @@ cargo build -p trames-mac --release --locked
 bundle="target/release/$bundle_name"
 mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/Resources"
 xcrun clang -Os -Wall -Wextra crates/trames-mac/src/manager-entry.c -o "$bundle/Contents/MacOS/trames-manager"
+# Consume the shared, manifest-verified ARM64 guest ICDs before signing.
+python3 - "$bundle/Contents/Resources/GuestVulkan" <<'ICD'
+import hashlib, json, os, pathlib, shutil, sys
+dest = pathlib.Path(sys.argv[1])
+source = pathlib.Path(os.environ.get("TRAMES_GUEST_VULKAN_DIR", "../trames/apps/ios/Trames/GuestVulkan"))
+if not source.exists() and "TRAMES_GUEST_VULKAN_DIR" not in os.environ:
+    if dest.exists():
+        shutil.rmtree(dest)
+    print("Guest Vulkan ICDs unavailable. Set TRAMES_GUEST_VULKAN_DIR to bundle them.", file=sys.stderr)
+else:
+    for libc, prefix, suffix in [("musl", "", ""), ("glibc", "glibc-", "_glibc")]:
+        manifest = json.loads((source / (prefix + "manifest.json")).read_text())
+        data = (source / ("libtrames_vulkan_icd" + suffix + ".so")).read_bytes()
+        if hashlib.sha256(data).hexdigest() != manifest["icd_sha256"]:
+            raise SystemExit("Invalid guest Vulkan ICD digest for " + libc)
+        directory = dest / "aarch64" / libc
+        directory.mkdir(parents=True, exist_ok=True)
+        (directory / "libtrames_vulkan_icd.so").write_bytes(data)
+ICD
 cp THIRD_PARTY_NOTICES.txt "$bundle/Contents/Resources/THIRD_PARTY_NOTICES.txt"
 cp -R completions "$bundle/Contents/Resources/"
 cp apps/macos/Resources/Trames.icns "$bundle/Contents/Resources/Trames.icns"

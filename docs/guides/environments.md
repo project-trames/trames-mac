@@ -452,3 +452,11 @@ Host audio and physical iPad Android acceptance remain pending.
 
 The [shared Android architecture record](https://github.com/kb5000/trames-ipad/blob/main/docs/architecture/android-bringup.md#small-adapter-package-and-upstream-composition)
 describes the component contract and current compatibility boundaries.
+
+### Bundling the ARM64 guest Vulkan driver
+
+Set `TRAMES_GUEST_VULKAN_DIR` to the shared GuestVulkan output directory before running `scripts/build-mac.sh`. With adjacent checkouts the default is `../trames/apps/ios/Trames/GuestVulkan`. The build verifies both the musl and glibc ICD files against their respective manifest SHA-256 values before signing. An explicitly selected missing directory or a mismatched file fails the build. Without the default assets the build warns and omits the driver.
+
+At cold start, Vulkan-enabled named Linux environments with one supported loader receive the matching driver and loader manifest. Keep the distro Vulkan loader installed. Android and filesystem-only operations skip this step.
+
+On 2026-12-12 the installed Dev build with Runtime `3fcc28a3` passed the four graphics workloads on Debian, including 60 Wayland vkcube frames on Apple M6 using MoltenVK. Keep the QA renderer visible during capture. Original LTP mprotect01 returned all three expected errors on this same build.

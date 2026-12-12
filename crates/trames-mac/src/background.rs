@@ -46,7 +46,10 @@ fn xml(s: &str) -> Result<String> {
 fn plist(root: &Path, name: &str) -> Result<String> {
     let exe = std::env::current_exe()?;
     let error = root.join("logs").join(format!("{name}.log"));
-    Ok(format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\"><dict>\n<key>Label</key><string>{}</string>\n<key>ProgramArguments</key><array><string>{}</string><string>env</string><string>_serve</string><string>{}</string></array>\n<key>EnvironmentVariables</key><dict><key>TRAMES_HOME</key><string>{}</string></dict>\n<key>RunAtLoad</key><true/>\n<key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>\n<key>ThrottleInterval</key><integer>5</integer>\n<key>ExitTimeOut</key><integer>90</integer>\n<key>Umask</key><integer>63</integer>\n<key>SoftResourceLimits</key><dict><key>NumberOfFiles</key><integer>65536</integer></dict>\n<key>StandardOutPath</key><string>{}</string>\n<key>StandardErrorPath</key><string>{}</string>\n</dict></plist>\n",xml(&label(root,name))?,xml(exe.to_str().ok_or("executable path is not UTF-8")?)?,xml(name)?,xml(root.to_str().ok_or("registry path is not UTF-8")?)?,xml(error.to_str().ok_or("log path is not UTF-8")?)?,xml(error.to_str().unwrap())?))
+    // The agent executes live terminal and GUI work over Unix sockets.
+    // There are no XPC transactions for launchd to classify as interactive.
+    // Standard service timer coalescing can turn a 5 ms sleep into 25 ms.
+    Ok(format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\"><dict>\n<key>Label</key><string>{}</string>\n<key>ProgramArguments</key><array><string>{}</string><string>env</string><string>_serve</string><string>{}</string></array>\n<key>EnvironmentVariables</key><dict><key>TRAMES_HOME</key><string>{}</string></dict>\n<key>ProcessType</key><string>Interactive</string>\n<key>RunAtLoad</key><true/>\n<key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>\n<key>ThrottleInterval</key><integer>5</integer>\n<key>ExitTimeOut</key><integer>90</integer>\n<key>Umask</key><integer>63</integer>\n<key>SoftResourceLimits</key><dict><key>NumberOfFiles</key><integer>65536</integer></dict>\n<key>StandardOutPath</key><string>{}</string>\n<key>StandardErrorPath</key><string>{}</string>\n</dict></plist>\n",xml(&label(root,name))?,xml(exe.to_str().ok_or("executable path is not UTF-8")?)?,xml(name)?,xml(root.to_str().ok_or("registry path is not UTF-8")?)?,xml(error.to_str().ok_or("log path is not UTF-8")?)?,xml(error.to_str().unwrap())?))
 }
 // Socket pathnames survive a server exit. A live listener, rather than a stale
 // inode, is the readiness boundary for management clients; no guest is created.
@@ -289,6 +292,7 @@ mod tests {
         assert!(xml("bad\0path").is_err());
         let text = plist(a, "docker").unwrap();
         assert!(text.contains("<string>_serve</string>"));
+        assert!(text.contains("<key>ProcessType</key><string>Interactive</string>"));
         assert!(text.contains("<key>NumberOfFiles</key><integer>65536</integer>"));
         assert!(text.contains("<key>ExitTimeOut</key><integer>90</integer>"));
         assert!(!text.contains("/bin/sh"));

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#![recursion_limit = "512"]
 #![cfg(all(target_os = "macos", target_arch = "aarch64"))]
 #[path = "../../../runtime/tests/abi/revocation.rs"]
 mod common;

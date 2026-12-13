@@ -307,8 +307,14 @@ impl Executor {
     fn translation_stats(&self) -> TranslationStats {
         let mut stats = self.translations;
         if let Some(space) = &self.current_space {
-            stats.inspections = space.inspections.load(std::sync::atomic::Ordering::Relaxed);
-            stats.withdrawals = space.changes.load(std::sync::atomic::Ordering::Relaxed);
+            stats.inspections = space
+                .metrics
+                .inspections
+                .load(std::sync::atomic::Ordering::Relaxed);
+            stats.withdrawals = space
+                .metrics
+                .changes
+                .load(std::sync::atomic::Ordering::Relaxed);
         }
         stats
     }
@@ -336,7 +342,7 @@ impl Executor {
                 .tables
                 .invalidate(
                     0..<trames_execution::Aarch64Abi as trames_execution::GuestAbi>::ADDRESS_LIMIT,
-                    || space.machine.control_page(),
+                    || space.vm.control_page(),
                 )
                 .map_err(|_| Error::Unsupported("ARM table withdrawal"))?;
             space.complete(generation)?;
@@ -351,7 +357,7 @@ impl Executor {
             .execution_state::<SharedSpace>()
             .ok_or(Error::Unsupported("missing prepared HVF SharedSpace"))?;
         space.ensure_prepared(memory)?;
-        if !Arc::ptr_eq(&space.machine, &self.machine) {
+        if !Arc::ptr_eq(&space.vm, &self.machine) {
             return Err(Error::Unsupported("HVF mm belongs to another VM"));
         }
         if self.retiring_space.is_some() {

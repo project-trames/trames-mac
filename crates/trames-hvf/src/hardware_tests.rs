@@ -24,7 +24,7 @@ fn raw_map(e: &mut Executor, va: u64, storage: Arc<dyn HardwareStorage>) {
             .tables
             .lock(va)
             .map_4k(va, storage.clone(), table_info(), || {
-                space.machine.control_page()
+                space.vm.control_page()
             })
             .unwrap();
         match result {
@@ -37,7 +37,7 @@ fn raw_unmap(e: &mut Executor, va: u64) {
     let space = e.space().clone();
     let generation = space
         .tables
-        .invalidate(va..va + PAGE_SIZE, || space.machine.control_page())
+        .invalidate(va..va + PAGE_SIZE, || space.vm.control_page())
         .unwrap();
     e.finish_mapping(generation).unwrap();
 }
@@ -1204,10 +1204,7 @@ fn late_worker_revalidates_only_changed_chunks_after_journal_expiry() {
     let before = executor.translation_stats();
     let resident = memory.resident_bytes();
     let update_cold = |memory: &mut Memory, executor: &mut Executor| {
-        let previous = executor
-            .space()
-            .version
-            .load(std::sync::atomic::Ordering::Relaxed);
+        let previous = executor.space().version();
         // The shared journal now retains 2048 entries. Assert real expiry so
         // this fixture cannot silently become another delta-path test.
         for i in 0..2056 {
@@ -2326,7 +2323,7 @@ fn shared_ttbr0_live_bbm_preserves_all_cpu_banks_and_retires_old_ram() {
     let mut registry = Registry::default();
     Executor::prepare_memory(&mut memory, &mut registry).unwrap();
     let space = shared(&memory);
-    let machine = space.machine.clone();
+    let machine = space.vm.clone();
     assert!(
         space.tables.binding(TARGET).unwrap().1,
         "start from a real shared 2MiB block"

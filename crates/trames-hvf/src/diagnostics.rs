@@ -27,12 +27,12 @@ pub(super) enum Count {
     Fault,
     Retire,
     RootSwitch,
-    PeakLeaves,
-    ChunkChecks,
+    // Slot 7 was the peak per-CPU shadow size. The root is now shared.
+    ChunkChecks = 8,
     FaultNewStorage,
     FaultRetainedStorage,
-    NeighborInstall,
-    FaultWrite,
+    // Slot 11 was speculative neighbor installation on private roots.
+    FaultWrite = 12,
     FaultRead,
     FaultExecute,
     AllocateZero,
@@ -216,12 +216,7 @@ pub(super) fn count(kind: Count, value: usize) {
     let _ = TOTALS.try_with(|totals| {
         let mut totals = totals.borrow_mut();
         if totals.enabled {
-            let entry = &mut totals.counts[kind as usize];
-            if matches!(kind, Count::PeakLeaves) {
-                *entry = (*entry).max(value as u64)
-            } else {
-                *entry += value as u64
-            }
+            totals.counts[kind as usize] += value as u64;
         }
     });
 }

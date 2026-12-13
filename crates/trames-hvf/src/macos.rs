@@ -1,20 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-use std::{
-    ffi::c_void,
-    marker::PhantomData,
-    ptr::NonNull,
-    rc::Rc,
-    sync::Arc,
-    time::Duration,
-};
+use std::{ffi::c_void, marker::PhantomData, ptr::NonNull, rc::Rc, sync::Arc, time::Duration};
 use trames_execution::{
-    run_request::{Requests, ORDINARY, MEMORY, TLB},
+    run_request::{Requests, MEMORY, ORDINARY, TLB},
     Aarch64State, ExecutionExit, ExitReason, Features, InstructionCount, SmeState,
 };
 use trames_memory::{
     parallel::{Registry, View},
-    Access, CpuMemory, HardwareWait, Memory, MemoryError,
-    PAGE_SIZE,
+    Access, HardwareWait, Memory, MemoryError, PAGE_SIZE,
 };
 #[cfg(feature = "diagnostics")]
 #[path = "diagnostics.rs"]
@@ -24,12 +16,12 @@ mod machine;
 use machine::Machine;
 #[path = "space.rs"]
 mod space;
-use space::SharedSpace;
-use trames_aarch64::shared_tables::Map;
 pub use machine::{
     paging_stats, pressure_interest, reclaim, reclaim_request, set_resident_limit,
     take_memory_pressure, PagingStats, Reclaim,
 };
+use space::SharedSpace;
+use trames_aarch64::shared_tables::Map;
 const VECTOR_VA: u64 = 0xffffffffffe00000;
 #[repr(C)]
 #[derive(Default)]
@@ -370,6 +362,8 @@ impl Executor {
             .as_ref()
             .is_none_or(|old| !Arc::ptr_eq(old, &space))
         {
+            #[cfg(feature = "diagnostics")]
+            diagnostics::count(diagnostics::Count::RootSwitch, 1);
             space.tlb.register(self.slot, &self.interrupt);
             self.retiring_space = self.current_space.replace(space.clone());
             let generation = space.tables.generation();
@@ -467,7 +461,8 @@ impl Executor {
         if (VECTOR_VA..VECTOR_VA + 65536).contains(&event.address) {
             return Err(MemoryError::Unmapped(event.address).into());
         }
-        let va = (event.address & 0x00ff_ffff_ffff_ffff) & !(PAGE_SIZE - 1);
+        let address = event.address & 0x00ff_ffff_ffff_ffff;
+        let va = address & !(PAGE_SIZE - 1);
         loop {
             let space = self.space().clone();
             let mapped = memory.with_mapping_read(|memory| {
@@ -510,20 +505,38 @@ impl Executor {
                         return Ok(mapped);
                     }
                 }
-                memory.check(event.address, 1, access)?;
+                #[cfg(feature = "diagnostics")]
+                let created = std::cell::Cell::new(false);
                 // SAFETY: same original shared memory admission; the control
                 // table retains this canonical owner until acknowledged removal.
                 let exported = unsafe {
-                    memory.export_hardware_page_with_mapping(
-                        va,
+                    memory.admit_hardware_page(
+                        address,
                         access,
                         |bytes| {
+                            #[cfg(feature = "diagnostics")]
+                            {
+                                created.set(true);
+                                diagnostics::count(
+                                    if bytes.is_some() {
+                                        diagnostics::Count::AllocateCopy
+                                    } else {
+                                        diagnostics::Count::AllocateZero
+                                    },
+                                    1,
+                                );
+                            }
                             self.machine.allocate(bytes).map_err(|error| {
                                 allocation_error.set(Some(error));
                                 MemoryError::BackingIo(5)
                             })
                         },
                         |mapping| {
+                            #[cfg(feature = "diagnostics")]
+                            {
+                                created.set(true);
+                                diagnostics::count(diagnostics::Count::ImportStorage, 1);
+                            }
                             self.machine.import(mapping).map_err(|error| {
                                 allocation_error.set(Some(error));
                                 MemoryError::BackingIo(5)
@@ -531,24 +544,37 @@ impl Executor {
                         },
                     )
                 };
-                let (storage, info) = exported
+                let trames_memory::parallel::HardwareAdmission {
+                    owner: storage,
+                    info,
+                    write,
+                } = exported
                     .map_err(|error| allocation_error.take().unwrap_or(Error::Memory(error)))?;
                 if info.permissions.execute {
                     self.machine.publish_code(storage.physical_address())?;
                 }
                 // Register publication before a writable descriptor is visible.
-                let write = if info.writable {
-                    Some(memory.hardware_write_frame(va)?)
-                } else {
-                    None
-                };
+                #[cfg(feature = "diagnostics")]
+                diagnostics::count(
+                    if created.get() {
+                        diagnostics::Count::FaultNewStorage
+                    } else {
+                        diagnostics::Count::FaultRetainedStorage
+                    },
+                    1,
+                );
                 space.record_write(va, write);
                 let mapped = chunk
                     .map_4k(va, storage, info, || self.machine.control_page())
                     .map_err(|_| Error::Unsupported("ARM page admission"))?;
-                #[cfg(test)]
+                #[cfg(any(test, feature = "diagnostics"))]
                 if mapped == Map::Installed {
-                    self.translations.exports += 1;
+                    #[cfg(test)]
+                    {
+                        self.translations.exports += 1;
+                    }
+                    #[cfg(feature = "diagnostics")]
+                    diagnostics::count(diagnostics::Count::Export, 1);
                 }
                 chunk.set_version(memory.hardware_mapping_chunk_version(va));
                 Ok::<_, Error>(mapped)
@@ -842,8 +868,12 @@ impl Drop for Executor {
         diagnostics::cpu_destroying(unsafe { trames_hvf_cpu_identifier(self.host.as_ptr()) });
         *self.interrupt.cpu.lock().unwrap() = None;
         self.machine.destroy_cpu(self.host);
-        if let Some(space) = self.current_space.take() { space.tlb.unregister(self.slot); }
-        if let Some(space) = self.retiring_space.take() { space.tlb.unregister(self.slot); }
+        if let Some(space) = self.current_space.take() {
+            space.tlb.unregister(self.slot);
+        }
+        if let Some(space) = self.retiring_space.take() {
+            space.tlb.unregister(self.slot);
+        }
     }
 }
 

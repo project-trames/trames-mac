@@ -16,13 +16,14 @@ root = Path(__file__).resolve().parents[1]
 assert platform.system() == 'Darwin' and platform.machine() == 'arm64', 'Apple Silicon macOS required'
 build = subprocess.run(['cargo', 'test', '--workspace', '--no-run', '--message-format=json'],
                        cwd=root, stdout=subprocess.PIPE, text=True, check=True)
+targets = {'trames_hvf', 'trames-mac-run', 'revocation'}
 executables = {}
 for line in build.stdout.splitlines():
     record = json.loads(line)
     if record.get('reason') == 'compiler-artifact' and record.get('executable') and record['profile']['test']:
-        if record['target']['name'] in ('trames_hvf', 'trames-mac-run'):
+        if record['target']['name'] in targets:
             executables[record['target']['name']] = Path(record['executable'])
-assert len(executables) == 2, executables
+assert executables.keys() == targets, executables
 report = dict(passed=False, runtime_revision=json.loads((root / 'runtime-version.json').read_text())['revision'], rows=[])
 args.output.parent.mkdir(parents=True, exist_ok=True)
 try:

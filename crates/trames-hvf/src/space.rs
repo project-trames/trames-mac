@@ -1,22 +1,24 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! One TTBR0 and one common native acknowledgement domain per original mm.
+#[cfg(feature = "diagnostics")]
+use super::diagnostics::{self, Count, Work};
 use super::{
-    Error, Interrupt,
     machine::{ControlPage, Machine},
+    Error, Interrupt,
 };
-use trames_aarch64::shared_tables::Tables;
 use parking_lot::{Mutex, RwLock};
 use std::sync::{
-    Arc,
     atomic::{
         AtomicBool, AtomicU64,
         Ordering::{Acquire, Relaxed, Release},
     },
+    Arc,
 };
+use trames_aarch64::shared_tables::Tables;
 use trames_execution::{Aarch64Abi, GuestAbi};
 use trames_memory::{
-    ExecutionState, HardwareWriteFrame, HardwareWrites, Memory, MemoryError, TlbDomain,
     parallel::{Registry, View},
+    ExecutionState, HardwareWriteFrame, HardwareWrites, Memory, MemoryError, TlbDomain,
 };
 pub(super) struct SharedSpace {
     pub tables: Tables<ControlPage>,
@@ -93,6 +95,8 @@ impl SharedSpace {
         if self.current(memory) {
             return Ok(());
         }
+        #[cfg(feature = "diagnostics")]
+        let stamp = diagnostics::start(Work::Sync);
         let since = self.version.load(Relaxed);
         let mut changes = memory.hardware_sync_ranges(since, self.publication[0].load(Relaxed));
         if self.ranges_enabled.load(Relaxed) != memory.hardware_ranges_enabled() {
@@ -102,6 +106,18 @@ impl SharedSpace {
             .tables
             .synchronize(memory, changes.as_deref(), || self.machine.control_page())
             .map_err(|_| Error::Unsupported("ARM shared table preparation"))?;
+        #[cfg(feature = "diagnostics")]
+        {
+            // Count the same union and leaf decisions used for this joined
+            // reconciliation. Do not walk the tables again for telemetry.
+            match &changes {
+                Some(ranges) => diagnostics::count(Count::Delta, ranges.len()),
+                None => diagnostics::count(Count::Fallback, 1),
+            }
+            diagnostics::count(Count::Inspect, stats.examined);
+            diagnostics::count(Count::Retire, stats.changed);
+            diagnostics::count(Count::ChunkChecks, stats.chunks);
+        }
         for owner in stats.code {
             self.machine.publish_code(owner.physical_address())?;
         }
@@ -134,6 +150,8 @@ impl SharedSpace {
             .store(memory.hardware_ranges_enabled(), Relaxed);
         self.version
             .store(memory.hardware_view_version().0, Release);
+        #[cfg(feature = "diagnostics")]
+        diagnostics::end(Work::Sync, stamp);
         Ok(())
     }
     pub fn complete(&self, generation: u64) -> Result<(), Error> {

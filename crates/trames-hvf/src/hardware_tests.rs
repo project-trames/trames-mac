@@ -1,23 +1,44 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Run the signed test binary with --ignored --test-threads=1 on Apple Silicon.
 use super::*;
-use std::{sync::mpsc, time::Instant};
-use trames_memory::{Permissions, HardwareStorage};
 use std::collections::BTreeSet;
-fn shared(memory: &Memory) -> Arc<SharedSpace> { memory.execution_state().expect("prepared shared mm") }
+use std::{sync::mpsc, time::Instant};
+use trames_memory::{CpuMemory, HardwareStorage, Permissions};
+fn shared(memory: &Memory) -> Arc<SharedSpace> {
+    memory.execution_state().expect("prepared shared mm")
+}
 fn table_info() -> trames_memory::HardwarePageInfo {
-    trames_memory::HardwarePageInfo { permissions: Permissions::RW, storage_id: 1, backing_version: 0, instruction_revision: (0,0), exclusive: true, writable: true }
+    trames_memory::HardwarePageInfo {
+        permissions: Permissions::RW,
+        storage_id: 1,
+        backing_version: 0,
+        instruction_revision: (0, 0),
+        exclusive: true,
+        writable: true,
+    }
 }
 fn raw_map(e: &mut Executor, va: u64, storage: Arc<dyn HardwareStorage>) {
     loop {
         let space = e.space().clone();
-        let result = space.tables.lock(va).map_4k(va, storage.clone(), table_info(), || space.machine.control_page()).unwrap();
-        match result { Map::Flush(g) => e.finish_mapping(g).unwrap(), _ => break }
+        let result = space
+            .tables
+            .lock(va)
+            .map_4k(va, storage.clone(), table_info(), || {
+                space.machine.control_page()
+            })
+            .unwrap();
+        match result {
+            Map::Flush(g) => e.finish_mapping(g).unwrap(),
+            _ => break,
+        }
     }
 }
 fn raw_unmap(e: &mut Executor, va: u64) {
     let space = e.space().clone();
-    let generation = space.tables.invalidate(va..va+PAGE_SIZE, || space.machine.control_page()).unwrap();
+    let generation = space
+        .tables
+        .invalidate(va..va + PAGE_SIZE, || space.machine.control_page())
+        .unwrap();
     e.finish_mapping(generation).unwrap();
 }
 fn memory() -> Memory {
@@ -361,10 +382,7 @@ fn retained_roots_observe_code_protection_replacement_and_eviction() {
     a.protect(0x10000, PAGE_SIZE, Permissions::RX).unwrap();
     svc(&mut executor, &mut state(), &mut a);
     assert_eq!(u64::from_le_bytes(a.read_array(0x20000).unwrap()), 19);
-    assert_eq!(
-        shared(&a).tables.binding(0x10000).unwrap().0,
-        old_gpa
-    );
+    assert_eq!(shared(&a).tables.binding(0x10000).unwrap().0, old_gpa);
     let content = executor.translation_stats();
     assert_eq!(
         content.withdrawals, 0,
@@ -390,7 +408,8 @@ fn retained_roots_observe_code_protection_replacement_and_eviction() {
     reclaim(u64::MAX).unwrap();
     svc(&mut executor, &mut state(), &mut b);
     assert_eq!(
-        executor.translation_stats().exports, pages_before,
+        executor.translation_stats().exports,
+        pages_before,
         "physical page-in keeps stage-one mappings"
     );
     assert_eq!(u64::from_le_bytes(b.read_array(0x20000).unwrap()), 17);
@@ -404,16 +423,33 @@ fn shared_roots_follow_mm_ownership_and_cpu_detachment() {
     for expected in 16..19u64 {
         for memory in &mut memories {
             svc(&mut executor, &mut state(), memory);
-            assert_eq!(u64::from_le_bytes(memory.read_array(0x20000).unwrap()), expected);
+            assert_eq!(
+                u64::from_le_bytes(memory.read_array(0x20000).unwrap()),
+                expected
+            );
         }
     }
-    let roots: Vec<_> = memories.iter().map(|m| Arc::downgrade(&shared(m))).collect();
+    let roots: Vec<_> = memories
+        .iter()
+        .map(|m| Arc::downgrade(&shared(m)))
+        .collect();
     drop(memories);
-    assert_eq!(roots.iter().filter(|r| r.strong_count() != 0).count(), 1, "only selected mm remains leased");
-    assert!(executor.mapped_bytes() > 0, "selected native root retains physical owners");
+    assert_eq!(
+        roots.iter().filter(|r| r.strong_count() != 0).count(),
+        1,
+        "only selected mm remains leased"
+    );
+    assert!(
+        executor.mapped_bytes() > 0,
+        "selected native root retains physical owners"
+    );
     drop(executor);
     assert!(roots.iter().all(|r| r.upgrade().is_none()));
-    assert_eq!(paging_stats().mapped_bytes, 0, "CPU destruction detaches the final root");
+    assert_eq!(
+        paging_stats().mapped_bytes,
+        0,
+        "CPU destruction detaches the final root"
+    );
 }
 
 #[test]
@@ -522,7 +558,8 @@ fn host_code_writes_publish_only_their_range_without_consumer_rescans() {
         assert_eq!(state.registers[0], expected);
     }
     assert_eq!(
-        executor.translation_stats().inspections, 0,
+        executor.translation_stats().inspections,
+        0,
         "raw code writes publish at the producer"
     );
     assert_eq!(executor.translation_stats().exports, 1);
@@ -556,7 +593,11 @@ fn one_mapping_change_checks_one_cached_page() {
         "single-range delta must not walk the image"
     );
     assert_eq!(after.exports, before.exports);
-    assert_eq!(after.withdrawals - before.withdrawals, 1, "permission replacement uses BBM withdrawal");
+    assert_eq!(
+        after.withdrawals - before.withdrawals,
+        1,
+        "permission replacement uses BBM withdrawal"
+    );
 }
 
 #[test]
@@ -1136,7 +1177,10 @@ fn large_untouched_vmas_do_not_rescan_unrelated_cached_hardware_pages() {
     assert_eq!(executor.translation_stats().inspections, before.inspections);
     memory.protect(0x40000, PAGE_SIZE, Permissions::R).unwrap();
     svc(&mut executor, &mut state(), &mut memory);
-    assert_eq!(executor.translation_stats().inspections, before.inspections + 1);
+    assert_eq!(
+        executor.translation_stats().inspections,
+        before.inspections + 1
+    );
 }
 
 #[test]
@@ -1160,7 +1204,10 @@ fn late_worker_revalidates_only_changed_chunks_after_journal_expiry() {
     let before = executor.translation_stats();
     let resident = memory.resident_bytes();
     let update_cold = |memory: &mut Memory, executor: &mut Executor| {
-        let previous = executor.space().version.load(std::sync::atomic::Ordering::Relaxed);
+        let previous = executor
+            .space()
+            .version
+            .load(std::sync::atomic::Ordering::Relaxed);
         // The shared journal now retains 2048 entries. Assert real expiry so
         // this fixture cannot silently become another delta-path test.
         for i in 0..2056 {
@@ -1179,8 +1226,10 @@ fn late_worker_revalidates_only_changed_chunks_after_journal_expiry() {
             memory.commit_parallel().unwrap();
         }
         let view = memory.parallel_view(&mut executor.registry).unwrap();
-        assert!(matches!(view.hardware_mapping_delta(previous),
-            Err(trames_memory::parallel::HardwareMappingReset::HistoryExpired)));
+        assert!(matches!(
+            view.hardware_mapping_delta(previous),
+            Err(trames_memory::parallel::HardwareMappingReset::HistoryExpired)
+        ));
     };
     update_cold(&mut memory, &mut executor);
     svc(&mut executor, &mut state(), &mut memory);
@@ -1188,7 +1237,10 @@ fn late_worker_revalidates_only_changed_chunks_after_journal_expiry() {
     memory.protect(CHANGED, PAGE_SIZE, Permissions::R).unwrap();
     update_cold(&mut memory, &mut executor);
     svc(&mut executor, &mut state(), &mut memory);
-    assert_eq!(executor.translation_stats().inspections, before.inspections + 64);
+    assert_eq!(
+        executor.translation_stats().inspections,
+        before.inspections + 64
+    );
     let mut cpu = state();
     cpu.registers[0] = CHANGED;
     assert!(matches!(
@@ -1233,11 +1285,24 @@ fn private_arena_addresses_stay_linear_across_table_growth_and_release_without_r
         }
         assert_eq!(page.physical_address(), base + index * PAGE_SIZE);
         // Each leaf allocates new page tables from the independent 16KiB pool.
-        tables.lock(0x100000000 + index * (2 << 20)).map_4k(0x100000000 + index * (2 << 20), page.clone(), table_info(), || machine.control_page()).unwrap();
+        tables
+            .lock(0x100000000 + index * (2 << 20))
+            .map_4k(
+                0x100000000 + index * (2 << 20),
+                page.clone(),
+                table_info(),
+                || machine.control_page(),
+            )
+            .unwrap();
         pages.push(page);
     }
     for index in 0..256u64 {
-        tables.invalidate(0x100000000 + index * (2 << 20)..0x100000000 + index * (2 << 20) + PAGE_SIZE, || machine.control_page()).unwrap();
+        tables
+            .invalidate(
+                0x100000000 + index * (2 << 20)..0x100000000 + index * (2 << 20) + PAGE_SIZE,
+                || machine.control_page(),
+            )
+            .unwrap();
     }
     // SAFETY: these control tables were never selected by any native CPU.
     unsafe { tables.reclaim(tables.generation()) };
@@ -1276,7 +1341,10 @@ fn fresh_leaves_and_table_branches_publish_without_tlb_invalidation() {
         assert_eq!(cpu.registers[1], 1);
     }
     let after = executor.register_stats();
-    assert_eq!(after.publications, before.publications, "fresh table publication completes on the host without an EL1 marker");
+    assert_eq!(
+        after.publications, before.publications,
+        "fresh table publication completes on the host without an EL1 marker"
+    );
     assert_eq!(after.invalidations, before.invalidations);
     assert_eq!(after.full_invalidations, before.full_invalidations);
     assert_eq!(
@@ -1423,11 +1491,13 @@ fn native_range_has_one_fault_for_all_512_pages_and_sparse_real_residency() {
     }
     assert_eq!(executor.translation_stats().blocks, 1);
     assert_eq!(
-        executor.translation_stats().faults, 2,
+        executor.translation_stats().faults,
+        2,
         "one code fault plus one complete data block"
     );
     assert_eq!(
-        executor.translation_stats().exports, 1,
+        executor.translation_stats().exports,
+        1,
         "no page graph or individual exports for data"
     );
     for i in 0..512 {
@@ -1503,7 +1573,8 @@ fn native_range_fork_migration_and_pressure_keep_canonical_bytes() {
     let mut second = Executor::new().unwrap();
     native_step(&mut second, &mut memory, 0x3ff000);
     assert_eq!(
-        second.translation_stats().blocks, 0,
+        second.translation_stats().blocks,
+        0,
         "migrated CPU reuses the original shared page table without faults"
     );
     assert!(reclaim(u64::MAX).unwrap() >= 1 << 21);
@@ -1549,7 +1620,10 @@ fn native_blocks_promote_after_sparse_leaf_permission_exceptions() {
     memory.protect(0x200000, 1 << 21, Permissions::RW).unwrap();
     native_step(&mut executor, &mut memory, 0x210000);
     assert_eq!(executor.translation_stats().blocks, 2);
-    assert_eq!(usize::from(executor.space().tables.binding(0x200000).unwrap().1), 1);
+    assert_eq!(
+        usize::from(executor.space().tables.binding(0x200000).unwrap().1),
+        1
+    );
     assert!(executor.space().tables.binding(0x200000).unwrap().1);
     native_step(&mut executor, &mut memory, 0x200000);
     assert_eq!(
@@ -1580,7 +1654,8 @@ fn explicit_resident_target_retains_granular_page_admission() {
         native_step(&mut executor, &mut memory, 0x200000 + i * PAGE_SIZE);
     }
     assert_eq!(
-        executor.translation_stats().blocks, 0,
+        executor.translation_stats().blocks,
+        0,
         "an explicit working set keeps 16KiB reclamation granules"
     );
     assert!(paging_stats().mapped_bytes <= 8 << 20);
@@ -1661,7 +1736,10 @@ fn retained_mm_keeps_its_vm_and_native_range_until_the_last_root_detaches() {
     drop(memory);
     assert!(vm.upgrade().is_some(), "selected root still owns this VM");
     drop(next);
-    assert!(vm.upgrade().is_none(), "last CPU detachment releases the VM");
+    assert!(
+        vm.upgrade().is_none(),
+        "last CPU detachment releases the VM"
+    );
 }
 
 #[path = "sme_tests.rs"]
@@ -1690,7 +1768,11 @@ fn cross_thread_cancel_before_entry_preserves_all_state_and_the_next_svc() {
         ExitReason::Yield
     );
     assert_eq!(state, original);
-    assert_eq!(executor.register_stats().cancellations, 0, "stopped requests do not enter HVF");
+    assert_eq!(
+        executor.register_stats().cancellations,
+        0,
+        "stopped requests do not enter HVF"
+    );
     assert_eq!(executor.register_stats().entries, 0);
     assert_eq!(
         memory.read_array::<8>(0x20000).unwrap(),
@@ -1754,7 +1836,11 @@ fn cross_thread_cancel_returns_a_computing_cpu_and_preserves_its_register_bank()
             ExitReason::Yield
         );
     }
-    assert_eq!(executor.interrupt.requested.peek() & ORDINARY, 0, "ordinary request consumed on either admission path");
+    assert_eq!(
+        executor.interrupt.requested.peek() & ORDINARY,
+        0,
+        "ordinary request consumed on either admission path"
+    );
     assert_eq!(state.vectors, original.vectors);
     assert_eq!(state.tpidr_el0, original.tpidr_el0);
     for i in 0..31 {
@@ -1767,7 +1853,11 @@ fn cross_thread_cancel_returns_a_computing_cpu_and_preserves_its_register_bank()
     state.pc = 0x10008;
     svc(&mut executor, &mut state, &mut memory);
     assert_eq!(state.pc, 0x1000c);
-    assert_eq!(executor.register_stats().cancellations, u64::from(admitted), "exactly the admitted request reaches native cancellation, including a deferred exit");
+    assert_eq!(
+        executor.register_stats().cancellations,
+        u64::from(admitted),
+        "exactly the admitted request reaches native cancellation, including a deferred exit"
+    );
 }
 
 #[test]
@@ -1987,7 +2077,10 @@ fn imported_data_epochs_coalesce_live_pages_but_code_and_retirement_keep_origina
     }
     assert_eq!(u64::from_le_bytes(memory.read_array(0x20000).unwrap()), 23);
     assert!(epoch.load(Ordering::Relaxed) >= 8);
-    assert!(executor.space().has_writes(), "external allocation epoch retained");
+    assert!(
+        executor.space().has_writes(),
+        "external allocation epoch retained"
+    );
     memory
         .protect(
             0x20000,
@@ -1999,7 +2092,10 @@ fn imported_data_epochs_coalesce_live_pages_but_code_and_retirement_keep_origina
         )
         .unwrap();
     svc(&mut executor, &mut state(), &mut memory);
-    assert!(executor.space().has_writes(), "external/code publication retained");
+    assert!(
+        executor.space().has_writes(),
+        "external/code publication retained"
+    );
     memory.unmap(0x20000, granule as u64).unwrap();
     memory
         .map(0x20000, granule as u64, Permissions::RW)

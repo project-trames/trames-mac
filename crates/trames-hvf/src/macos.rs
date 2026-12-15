@@ -238,7 +238,8 @@ pub struct Executor {
     current_space: Option<Arc<SharedSpace>>,
     // Retain a previous root until a successful raw-root switch and real TLBI.
     // On transport failure it survives until this executor destroys the CPU.
-    retiring_space: Option<Arc<SharedSpace>>,
+    retiring_space: Option<(Arc<SharedSpace>, trames_memory::TlbLease<Interrupt>)>,
+    tlb_lease: Option<trames_memory::TlbLease<Interrupt>>,
     acked_tlb_gen: u64,
     slot: usize,
     #[cfg(test)]
@@ -271,6 +272,7 @@ impl Executor {
             interrupt,
             current_space: None,
             retiring_space: None,
+            tlb_lease: None,
             acked_tlb_gen: 0,
             slot: unsafe { trames_hvf_cpu_slot(host.as_ptr()) } as usize,
             #[cfg(test)]
@@ -370,24 +372,26 @@ impl Executor {
         {
             #[cfg(feature = "diagnostics")]
             diagnostics::count(diagnostics::Count::RootSwitch, 1);
-            space.tlb.register(self.slot, &self.interrupt);
-            self.retiring_space = self.current_space.replace(space.clone());
+            let lease = space.tlb.register(self.slot, &self.interrupt);
+            self.retiring_space = self
+                .current_space
+                .replace(space.clone())
+                .map(|old| (old, self.tlb_lease.take().expect("attached HVF root")));
+            self.tlb_lease = Some(lease);
             let generation = space.tables.generation();
             let switched =
                 check(unsafe { trames_hvf_select_root(self.host.as_ptr(), space.tables.root()) })
                     .and_then(|()| check(unsafe { trames_hvf_flush_user(self.host.as_ptr()) }));
             if let Err(error) = switched {
                 space.poison();
-                if let Some(old) = &self.retiring_space {
+                if let Some((old, _)) = &self.retiring_space {
                     old.poison();
                 }
                 return Err(error);
             }
-            if let Some(old) = self.retiring_space.take() {
-                old.tlb.unregister(self.slot);
-            }
+            self.retiring_space.take();
             self.acked_tlb_gen = generation;
-            space.tlb.acknowledge(self.slot, generation);
+            self.tlb_lease.as_ref().unwrap().acknowledge(generation);
         }
         self.service_shared(false)
     }
@@ -404,7 +408,7 @@ impl Executor {
                 return Err(error);
             }
             self.acked_tlb_gen = generation;
-            space.tlb.acknowledge(self.slot, generation);
+            self.tlb_lease.as_ref().unwrap().acknowledge(generation);
         }
         Ok(())
     }
@@ -413,10 +417,10 @@ impl Executor {
             return self.service_shared(false);
         }
         let space = self.space().clone();
-        let peers = space.tlb.request_peers(self.slot, generation)?;
+        let peers = space.tlb.request_peers(Some(self.slot), generation)?;
         space
             .tlb
-            .wait_peers(&peers, generation, || self.service_shared(false))?;
+            .wait_peers(&peers, || self.service_shared(false))?;
         self.service_shared(false)?;
         // SAFETY: original issuer and all possible active walkers flushed;
         // stopped/removed readers are behind mandatory preentry invalidation.
@@ -874,12 +878,10 @@ impl Drop for Executor {
         diagnostics::cpu_destroying(unsafe { trames_hvf_cpu_identifier(self.host.as_ptr()) });
         *self.interrupt.cpu.lock().unwrap() = None;
         self.machine.destroy_cpu(self.host);
-        if let Some(space) = self.current_space.take() {
-            space.tlb.unregister(self.slot);
-        }
-        if let Some(space) = self.retiring_space.take() {
-            space.tlb.unregister(self.slot);
-        }
+        // HVF may already have recycled this slot. Only retire our leases.
+        self.tlb_lease.take();
+        self.current_space.take();
+        self.retiring_space.take();
     }
 }
 

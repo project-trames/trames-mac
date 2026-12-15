@@ -123,8 +123,9 @@ struct machine {
     void *vectors;
     pthread_mutex_t addresses;
     uint64_t next_gpa;
-    bool asids[65];
     struct free_gpa *free_gpas[3];
+    unsigned max_asid;
+    bool asids[];
 };
 struct address_space {
     struct table *tables;
@@ -378,8 +379,13 @@ void trames_hvf_vm_destroy(struct machine *m) {
 }
 struct machine *trames_hvf_vm_create(int *error) {
     *error=(int)hv_vm_create(NULL); if (*error) return NULL;
-    struct machine *m=calloc(1,sizeof(*m));
+    // TCR_EL1.AS is clear. Reserve ASID zero and provision one entry
+    // per supported native vCPU, within the active eight-bit ASID space.
+    uint32_t maximum;
+    if (hv_vm_get_max_vcpu_count(&maximum) || maximum>UINT8_MAX) maximum=UINT8_MAX;
+    struct machine *m=calloc(1,sizeof(*m)+(maximum+1)*sizeof(bool));
     if (!m) { hv_vm_destroy(); *error=-1; return NULL; }
+    m->max_asid=maximum;
     pthread_mutex_init(&m->addresses,NULL);
     m->granule=(size_t)sysconf(_SC_PAGESIZE); m->next_gpa=TABLE_GPA;
     hv_vcpu_config_t config=hv_vcpu_config_create();
@@ -423,7 +429,7 @@ struct host *trames_hvf_cpu_create(struct machine *m, int *error) {
     if (!h) { *error=-1; return NULL; }
     h->machine=m; h->granule=m->granule;
     pthread_mutex_lock(&m->addresses);
-    for (unsigned i=1;i<65;i++) if (!m->asids[i]) { m->asids[i]=true; h->asid=i; break; }
+    for (unsigned i=1;i<=m->max_asid;i++) if (!m->asids[i]) { m->asids[i]=true; h->asid=i; break; }
     pthread_mutex_unlock(&m->addresses);
     if (!h->asid) { *error=-1; goto fail; }
     h->context=anonymous(h->granule);

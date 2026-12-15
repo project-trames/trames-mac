@@ -1571,11 +1571,11 @@ mod tests {
                 );
                 assert_eq!(ring.cq_ready(), 1);
                 assert_eq!(
-                    ring.read_queue::<8>(trames_vfs::URING_CQES),
+                    ring.read_queue::<8>(ring.layout.cqes()),
                     (id as u64 + 1).to_le_bytes()
                 );
                 assert_eq!(
-                    ring.read_queue::<4>(trames_vfs::URING_CQES + 8),
+                    ring.read_queue::<4>(ring.layout.cqes() + 8),
                     8u32.to_le_bytes()
                 );
             }
@@ -1849,11 +1849,11 @@ mod tests {
             for (id, ring) in rings.iter().enumerate() {
                 assert_eq!(ring.cq_ready(), 1);
                 assert_eq!(
-                    ring.read_queue::<8>(trames_vfs::URING_CQES),
+                    ring.read_queue::<8>(ring.layout.cqes()),
                     (300 + id as u64).to_le_bytes()
                 );
                 assert_eq!(
-                    ring.read_queue::<4>(trames_vfs::URING_CQES + 8),
+                    ring.read_queue::<4>(ring.layout.cqes() + 8),
                     1u32.to_le_bytes()
                 );
             }
@@ -1987,11 +1987,11 @@ mod tests {
             assert_eq!(ring.cq_ready(), 2);
             for id in 0..2 {
                 assert_eq!(
-                    ring.read_queue::<8>(trames_vfs::URING_CQES + id * 16),
+                    ring.read_queue::<8>(ring.layout.cqes() + id * 16),
                     (id as u64 + 1).to_le_bytes()
                 );
                 assert_eq!(
-                    ring.read_queue::<4>(trames_vfs::URING_CQES + id * 16 + 8),
+                    ring.read_queue::<4>(ring.layout.cqes() + id * 16 + 8),
                     8u32.to_le_bytes()
                 );
             }
@@ -3114,10 +3114,7 @@ mod tests {
                     .unwrap();
                 runtime
                     .memory
-                    .write_array(
-                        at + 8,
-                        (base + trames_vfs::URING_CQES as u64 + 8).to_le_bytes(),
-                    )
+                    .write_array(at + 8, (base + ring.layout.cqes() as u64 + 8).to_le_bytes())
                     .unwrap();
                 runtime
                     .memory
@@ -3141,7 +3138,7 @@ mod tests {
                 .unwrap();
             let completions: Vec<_> = rings
                 .iter()
-                .map(|ring| i32::from_le_bytes(ring.read_queue::<4>(trames_vfs::URING_CQES + 8)))
+                .map(|ring| i32::from_le_bytes(ring.read_queue::<4>(ring.layout.cqes() + 8)))
                 .collect();
             eprintln!("hardware uring-authority CPUs={cpus} exit={} cq={completions:?} cohorts={} returned={:?}", exit.code, runtime.metrics.parallel_rounds, runtime.metrics.cohort_return_syscalls);
             assert_eq!(exit.code, 0);

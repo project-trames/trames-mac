@@ -737,12 +737,11 @@ pub fn run(
         .first()
         .ok_or("an ELF program or --rootfs is required; use --help")?
         .clone();
-    let bytes = if rootfs.is_some() || storage.is_some() {
-        vfs.executable(path.as_bytes())?
+    let executable = if rootfs.is_some() || storage.is_some() {
+        vfs.open_executable(path.as_bytes())?
     } else {
-        let bytes = std::fs::read(&path)?;
-        vfs.import_executable(b"/program", bytes.clone())?;
-        bytes
+        vfs.import_reader(b"/program", &mut std::fs::File::open(&path)?, true)?;
+        vfs.open_executable(b"/program")?
     };
     let terminals = if console.is_some() {
         Some(
@@ -823,7 +822,7 @@ pub fn run(
             vfs.chdir(cwd.as_bytes())?;
         }
     }
-    let mut runtime = Runtime::load_with_options(&bytes, &argv, &envp, vfs, options)?;
+    let mut runtime = Runtime::load_file_with_options(executable, &argv, &envp, vfs, options)?;
     runtime.linux.trace = trace;
     // Linux and Android inherit the shared runtime's admission ceiling. Do not
     // reinstate a smaller product-specific limit: jobs allocate only on demand.

@@ -3,7 +3,7 @@
 use super::environments::{self as env, Result};
 use std::io::IsTerminal;
 use trames_cli_common::arguments::{parse_exec, selection};
-const HELP: &str = "Usage: trames [-e ENVIRONMENT] COMMAND [OPTIONS]\n\n  shell                    Open an independent shell (default with a terminal)\n  exec [-t] [--setenv K=V] [--cwd DIR] -- COMMAND [ARG...]\n                           Execute argv, returning its exit code\n  -- COMMAND [ARG...]      Shorthand for exec\n  env ls [--json|-q]       List environments\n  env create NAME [--distro alpine|debian | --rootfs PATH]\n  env create NAME --distro android --rootfs ANDROID_PACKAGE\n  apk install FILE.apk | launch PACKAGE[/ACTIVITY] | list\n  env run NAME --kernel guest --offline [--pty] [--cpus N] [--memory-mib N] -- /COMMAND [ARG...]\n  env start|stop|restart [NAME]\n  env enable|disable NAME [--now]   Autostart at Mac user login\n  env setup NAME --init systemd    Explicitly prepare systemd\n  session ls [--json|-q]   List terminals in the selected environment\n  session attach ID        Reattach a detached terminal\n  network ls|create|inspect|remove  Trames networks\n  config get|set|list|edit|path  Environment settings\n  config --global ...      CLI defaults and default environment\n  status | doctor          Inspect the selected environment (also offline)
+const HELP: &str = "Usage: trames [-e ENVIRONMENT] COMMAND [OPTIONS]\n\n  shell                    Open an independent shell (default with a terminal)\n  exec [-t] [--setenv K=V] [--cwd DIR] -- COMMAND [ARG...]\n                           Execute argv, returning its exit code\n  -- COMMAND [ARG...]      Shorthand for exec\n  env ls [--json|-q]       List environments\n  env create NAME [--distro alpine|debian | --rootfs PATH]\n  env create NAME --distro android --rootfs ANDROID_PACKAGE\n  apk install FILE.apk | launch PACKAGE[/ACTIVITY] | list\n  env run NAME --kernel guest --offline [--pty] [--cpus N] [--memory-mib N] -- /COMMAND [ARG...]\n  env start|restart NAME --kernel guest --offline [--cpus N] [--memory-mib N]\n  env start|stop|restart [NAME]\n  env enable|disable NAME [--now]   Autostart at Mac user login\n  env setup NAME --init systemd    Explicitly prepare systemd\n  session ls [--json|-q]   List terminals in the selected environment\n  session attach ID        Reattach a detached terminal\n  network ls|create|inspect|remove  Trames networks\n  config get|set|list|edit|path  Environment settings\n  config --global ...      CLI defaults and default environment\n  status | doctor          Inspect the selected environment (also offline)
   permissions [allow|deny CAPABILITY|--all]
   permissions defaults [allow|deny CAPABILITY|--all]
   files ls | cp [-r] HOST guest:/PATH | cp guest:/PATH HOST
@@ -144,6 +144,22 @@ pub fn dispatch(args: Vec<String>) -> Result<u8> {
                         cwd: Some("/".into()),
                         tty: true,
                         size: super::session::window_size(),
+                    },
+                )
+                .map_err(Into::into);
+            }
+            if super::background::guest_service(&r, &n)? {
+                return super::exec::run(
+                    &env::console_socket(&r, &n)?,
+                    super::exec::Request {
+                        argv: if config.session.shell.is_empty() {
+                            vec!["/bin/sh".into(), "-c".into(), r#"exec "$SHELL" -l"#.into()]
+                        } else {
+                            config.session.shell.clone()
+                        },
+                        tty: true,
+                        size: super::session::window_size(),
+                        ..Default::default()
                     },
                 )
                 .map_err(Into::into);
@@ -321,6 +337,24 @@ fn environments(args: &[String], selected: Option<&str>) -> Result<u8> {
             }
             _ => Err(trames_distro::resident::USAGE.into()),
         };
+    }
+    if matches!(op, "start" | "restart") {
+        let target = match (selected, &args[1..]) {
+            (Some(name), rest) => Some((name, rest)),
+            (None, [name, rest @ ..]) => Some((name.as_str(), rest)),
+            _ => None,
+        };
+        if let Some((name, [flag, mode, options @ ..])) = target {
+            if flag == "--kernel" && mode == "guest" {
+                trames_distro::resident::Foreground::service(options)?;
+                let root = env::root()?;
+                if op == "restart" {
+                    env::stop(&root, name)?;
+                }
+                super::background::start_mode(&root, name, Some(options))?;
+                return Ok(0);
+            }
+        }
     }
     if matches!(op, "start" | "stop" | "restart" | "enable" | "disable") {
         let r = env::root()?;

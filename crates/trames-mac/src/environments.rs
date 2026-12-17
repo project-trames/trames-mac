@@ -1505,6 +1505,38 @@ pub fn dispatch(args: &[String]) -> Result<u8> {
         }
 
         "config" | "show" => println!("{}", model::encode(&load(&directory(&r, n)?)?)?),
+        "_serve" if args.get(2).is_some_and(|a| a == "--guest") => {
+            let command = trames_distro::resident::Foreground::service(&args[3..])?;
+            let _lock = lock(&r, n)?;
+            let dir = directory(&r, n)?;
+            let config = boot_config(&r, &dir)?;
+            let vfs = Vfs::open_disk(dir.join("store"), DiskOptions::default())?;
+            let _signals = super::lifecycle::Signals::install()?;
+            let _control = super::lifecycle::SessionControl::bind(&socket(&r, n)?)?;
+            let console = console_socket(&r, n)?;
+            return command.run_with_terminal(
+                &config,
+                &dir,
+                vfs,
+                cpus(&config)?,
+                (24, 80),
+                |device| {
+                    trames_host::resident::serve(
+                        device,
+                        &console,
+                        || {
+                            super::lifecycle::ready();
+                            Ok(())
+                        },
+                        |wait| {
+                            super::lifecycle::interest(wait)?;
+                            super::lifecycle::poll_stop();
+                            Ok(super::lifecycle::stopping())
+                        },
+                    )
+                },
+            );
+        }
         "_serve" => return super::background::serve(&r, n),
         "attach" => return super::background::attach(&r, n, &args[2..]),
         "autostart" => super::background::autostart(&r, n, args.get(2).ok_or("expected on/off")?)?,

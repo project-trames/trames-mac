@@ -53,11 +53,21 @@ fn plist(root: &Path, name: &str) -> Result<String> {
 }
 // Socket pathnames survive a server exit. A live listener, rather than a stale
 // inode, is the readiness boundary for management clients; no guest is created.
+pub fn guest_service(root: &Path, name: &str) -> Result<bool> {
+    let uuid = environments::identity(root, name)?;
+    let job = root.join("services").join(format!("{uuid}.plist"));
+    match fs::read_to_string(job) {
+        Ok(text) => Ok(text.contains("<string>--guest</string>")),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e.into()),
+    }
+}
 fn readiness_socket(root: &Path, name: &str) -> Result<std::path::PathBuf> {
     let path = environments::console_socket(root, name)?;
     let c = environments::load(&environments::directory(root, name)?)?;
     Ok(
-        if c.environment.kind == trames_distro::boot::Target::Android {
+        if c.environment.kind == trames_distro::boot::Target::Android || guest_service(root, name)?
+        {
             super::exec::path(&path)
         } else {
             path
@@ -100,6 +110,9 @@ pub fn registered(root: &Path, name: &str) -> bool {
         .is_file()
 }
 pub fn start(root: &Path, name: &str) -> Result<()> {
+    start_mode(root, name, None)
+}
+pub fn start_mode(root: &Path, name: &str, guest: Option<&[String]>) -> Result<()> {
     let identity = environments::identity(root, name)?;
     let name = identity.as_str();
     environments::load(&environments::directory(root, name)?)?;
@@ -116,14 +129,25 @@ pub fn start(root: &Path, name: &str) -> Result<()> {
         .open(root.join("locks").join(format!(".background-{name}")))?;
     guard.lock()?;
     if environments::running(root, name) {
+        if guest.is_some() && !guest_service(root, name)? {
+            return Err("stop the current deployment before starting Guest".into());
+        }
         if console_ready(&readiness_socket(root, name)?) {
             return Ok(());
         }
         if !loaded(root, name) {
             return Err("environment has a foreground/maintenance owner; stop it before starting a managed background session".into());
         }
-        // A login-started server can hold its original owner lock before it
-        // has rebound/listened on the console. Reuse startup's bounded wait.
+        // A login-started server can own the store while binding its
+        // listener. Joining it must not overwrite the running deployment.
+        let until = Instant::now() + Duration::from_secs(60);
+        while Instant::now() < until && environments::running(root, name) {
+            if console_ready(&readiness_socket(root, name)?) {
+                return Ok(());
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        return Err("existing background owner did not become ready".into());
     }
     ensure_dirs(root)?;
     let log = root.join("logs").join(format!("{name}.log"));
@@ -131,11 +155,18 @@ pub fn start(root: &Path, name: &str) -> Result<()> {
         let _ = fs::remove_file(log.with_extension("log.1"));
         fs::rename(&log, log.with_extension("log.1"))?;
     }
-    let text = plist(root, name)?;
+    let mut text = plist(root, name)?;
+    if let Some(options) = guest {
+        trames_distro::resident::Foreground::service(options)?;
+        let mut extra = String::from("<string>--guest</string>");
+        for option in options {
+            extra.push_str(&format!("<string>{}</string>", xml(option)?));
+        }
+        text = text.replacen("</array>", &format!("{extra}</array>"), 1);
+    }
     let job = root.join("services").join(format!("{name}.plist"));
-    environments::atomic_write(&job, text.as_bytes())?;
     let autostart = agent(root, name)?;
-    if autostart.is_file() {
+    if guest.is_none() && autostart.is_file() {
         environments::atomic_write(&autostart, text.as_bytes())?;
     }
     // A stopped job retains its original executable path and resource limits
@@ -144,6 +175,7 @@ pub fn start(root: &Path, name: &str) -> Result<()> {
     if !environments::running(root, name) && loaded(root, name) {
         unload(root, name)?;
     }
+    environments::atomic_write(&job, text.as_bytes())?;
     if !loaded(root, name) {
         ctl(&[
             "bootstrap",
@@ -231,6 +263,12 @@ pub fn unload(root: &Path, name: &str) -> Result<()> {
     let name = identity.as_str();
     if loaded(root, name) {
         ctl(&["bootout", &target(root, name)])?;
+    }
+    // A one-shot Guest selection must not outlive the managed service,
+    // including when a normal login agent starts it on the next login.
+    if guest_service(root, name)? {
+        let job = root.join("services").join(format!("{name}.plist"));
+        environments::atomic_write(&job, plist(root, name)?.as_bytes())?;
     }
     Ok(())
 }

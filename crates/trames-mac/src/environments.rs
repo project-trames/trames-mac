@@ -873,7 +873,14 @@ pub(super) fn guest(
     let dir = directory(r, n)?;
     let config = boot_config(r, &dir)?;
     let vfs = Vfs::open_disk(dir.join("store"), DiskOptions::default())?;
-    command.run(&config, &dir, vfs, cpus(&config)?)
+    let available = cpus(&config)?;
+    if !command.pty() {
+        return command.run(&config, &dir, vfs, available);
+    }
+    let mut terminal = super::exec::ForegroundConsole::new()?;
+    command.run_with_terminal(&config, &dir, vfs, available, terminal.size, |stream| {
+        trames_host::terminal::forward(stream, &mut trames_linux::HostWait::new()?, &mut terminal)
+    })
 }
 
 pub(super) fn start(r: &Path, n: &str, extra: &[String]) -> Result<u8> {

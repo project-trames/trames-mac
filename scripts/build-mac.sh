@@ -61,6 +61,23 @@ path=pathlib.Path('target/release')/(name+'.app')/'Contents/Info.plist'
 version=re.search(r'version = "([^"]+)"',pathlib.Path('Cargo.toml').read_text())[1]
 path.write_bytes(plistlib.dumps(dict(CFBundleIdentifier='org.trames.Trames.mac'+('' if channel=='stable' else '.dev'),CFBundleName=name,CFBundleDisplayName=name,TramesChannel=channel,TramesVulkanLinkage=os.environ['TRAMES_VULKAN_LINKAGE'],CFBundleExecutable='trames-manager',CFBundlePackageType='APPL',CFBundleIconFile='Trames.icns',CFBundleShortVersionString=version,CFBundleVersion=version,CFBundleDevelopmentRegion='en',CFBundleLocalizations=['en','zh-Hans'],LSUIElement=True,NSHighResolutionCapable=True,NSMicrophoneUsageDescription='Allow Linux applications in Trames to use your microphone when you enable audio input.')))
 PLIST
+# Include the opt-in monitor before signing the enclosing Dev bundle.
+kernel_dir="$bundle/Contents/MacOS/kernel"
+kernel_resources="$bundle/Contents/Resources/kernel"
+if [[ -n "${TRAMES_SESSION_IMAGES:-}" && "$TRAMES_BUILD_CHANNEL" != dev ]]; then
+  echo 'Guest command images are currently for Dev builds only' >&2
+  exit 2
+fi
+# Do not silently reuse a prior build's monitor or linked CPU profiles.
+if [[ -d "$kernel_dir" && ! -L "$kernel_dir" ]]; then
+  rm -f "$kernel_dir/trames-monitor"
+fi
+if [[ -d "$kernel_resources" && ! -L "$kernel_resources" ]]; then
+  rm -f "$kernel_resources"/session-*-*.ram
+fi
+if [[ -n "${TRAMES_SESSION_IMAGES:-}" ]]; then
+  bash runtime/scripts/build-session-hvf.sh "$TRAMES_SESSION_IMAGES" "$kernel_dir" "$kernel_resources"
+fi
 identity="${TRAMES_SIGN_IDENTITY:--}"
 if [[ "$identity" == "-" ]]; then
   codesign --force --sign - --entitlements apps/macos/Trames.entitlements "$bundle/Contents/MacOS/trames-mac-run"

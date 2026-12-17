@@ -844,10 +844,8 @@ pub(super) fn running(r: &Path, n: &str) -> bool {
     }
     lock(r, n).is_err()
 }
-pub(super) fn start(r: &Path, n: &str, extra: &[String]) -> Result<u8> {
-    let _lock = lock(r, n)?;
-    let dir = directory(r, n)?;
-    let mut c = load(&dir)?;
+fn boot_config(r: &Path, dir: &Path) -> Result<Config> {
+    let mut c = load(dir)?;
     if !dir.join("env.toml").is_file() {
         let mut defaults = load_cli(r)?.defaults.using_image(&c.image.distribution);
         defaults.environment = c.environment.clone();
@@ -862,6 +860,26 @@ pub(super) fn start(r: &Path, n: &str, extra: &[String]) -> Result<u8> {
         drop(vfs);
         atomic_write(&dir.join("effective.toml"), model::encode(&c)?.as_bytes())?;
     }
+    validate(&c)?;
+    Ok(c)
+}
+
+pub(super) fn guest(
+    r: &Path,
+    n: &str,
+    command: trames_distro::resident::Foreground<'_>,
+) -> Result<u8> {
+    let _lock = lock(r, n)?;
+    let dir = directory(r, n)?;
+    let config = boot_config(r, &dir)?;
+    let vfs = Vfs::open_disk(dir.join("store"), DiskOptions::default())?;
+    command.run(&config, &dir, vfs, cpus(&config)?)
+}
+
+pub(super) fn start(r: &Path, n: &str, extra: &[String]) -> Result<u8> {
+    let _lock = lock(r, n)?;
+    let dir = directory(r, n)?;
+    let c = boot_config(r, &dir)?;
     let _control = super::lifecycle::SessionControl::bind(&socket(r, n)?)?;
     let mut args = vec![
         "--storage".into(),

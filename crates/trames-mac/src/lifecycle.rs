@@ -48,12 +48,15 @@ pub fn exit_code() -> u8 {
 pub fn ready() {
     eprintln!("trames: session ready");
 }
-pub fn poll_stop() {
+fn drain_signals() {
     if let Some((read, _)) = SIGNAL_PIPE.get() {
         use std::io::Read;
         let mut byte = [0; 256];
         while (&*read).read(&mut byte).is_ok_and(|n| n != 0) {}
     }
+}
+pub fn poll_stop() {
+    drain_signals();
     let fd = CONTROL.load(Ordering::Relaxed);
     if fd < 0 {
         return;
@@ -70,6 +73,26 @@ pub fn poll_stop() {
 }
 pub struct SessionControl(std::os::unix::net::UnixListener, std::path::PathBuf);
 impl SessionControl {
+    /// Retain the request until the monitor has returned its Session
+    /// result. A closed connection without that result is not a clean stop.
+    pub fn guest_request(&self) -> io::Result<Option<std::os::unix::net::UnixStream>> {
+        drain_signals();
+        match self.0.accept() {
+            Ok((peer, _)) => {
+                STOP.store(true, Ordering::Relaxed);
+                Ok(Some(peer))
+            }
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+                ) =>
+            {
+                Ok(None)
+            }
+            Err(e) => Err(e),
+        }
+    }
     pub fn bind(path: &std::path::Path) -> io::Result<Self> {
         let _ = std::fs::remove_file(path);
         let socket = std::os::unix::net::UnixListener::bind(path)?;

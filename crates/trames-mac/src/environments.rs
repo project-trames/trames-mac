@@ -1048,21 +1048,43 @@ fn terminal(r: &Path, n: &str, args: &[String]) -> Result<()> {
 }
 pub(super) fn stop(r: &Path, n: &str) -> Result<()> {
     identity(r, n)?;
-    if super::background::registered(r, n) {
+    let managed = super::background::registered(r, n);
+    let guest = managed && super::background::guest_service(r, n)?;
+    // Do not bootout a live Guest owner. launchd can terminate it before
+    // PID 1 finishes ExecStop, leaving the next boot with a partial store.
+    if managed && !guest {
         super::background::unload(r, n)?;
     }
     if !running(r, n) {
+        if guest {
+            super::background::unload(r, n)?;
+        }
         println!("{n} is stopped");
         return Ok(());
     }
-    UnixStream::connect(socket(r, n)?)
+    let mut request = UnixStream::connect(socket(r, n)?)
         .map_err(|_| "environment is busy or still starting; retry stop after session ready")?;
     let began = Instant::now();
+    let timeout = Duration::from_secs(if guest { 120 } else { 60 });
+    if guest {
+        request.set_read_timeout(Some(timeout))?;
+        let mut status = [0u8];
+        request
+            .read_exact(&mut status)
+            .map_err(|e| format!("Guest shutdown did not confirm a synchronized stop: {e}"))?;
+        if status[0] != 0 {
+            return Err("Guest shutdown failed; inspect the service log".into());
+        }
+    }
+    drop(request);
     while running(r, n) {
-        if began.elapsed() > Duration::from_secs(60) {
+        if began.elapsed() > timeout {
             return Err("stop timed out; no forced kill was sent".into());
         }
         std::thread::sleep(Duration::from_millis(100));
+    }
+    if guest {
+        super::background::unload(r, n)?;
     }
     println!("Stopped {n}");
     Ok(())
@@ -1512,15 +1534,11 @@ pub fn dispatch(args: &[String]) -> Result<u8> {
             let config = boot_config(&r, &dir)?;
             let vfs = Vfs::open_disk(dir.join("store"), DiskOptions::default())?;
             let _signals = super::lifecycle::Signals::install()?;
-            let _control = super::lifecycle::SessionControl::bind(&socket(&r, n)?)?;
+            let control = super::lifecycle::SessionControl::bind(&socket(&r, n)?)?;
             let console = console_socket(&r, n)?;
-            return command.run_with_terminal(
-                &config,
-                &dir,
-                vfs,
-                cpus(&config)?,
-                (24, 80),
-                |device| {
+            let mut requester = None;
+            let result =
+                command.run_with_terminal(&config, &dir, vfs, cpus(&config)?, (24, 80), |device| {
                     trames_host::resident::serve(
                         device,
                         &console,
@@ -1530,12 +1548,15 @@ pub fn dispatch(args: &[String]) -> Result<u8> {
                         },
                         |wait| {
                             super::lifecycle::interest(wait)?;
-                            super::lifecycle::poll_stop();
+                            requester = control.guest_request()?;
                             Ok(super::lifecycle::stopping())
                         },
                     )
-                },
-            );
+                });
+            if let Some(mut peer) = requester {
+                let _ = peer.write_all(&[u8::from(!matches!(result, Ok(0)))]);
+            }
+            return result;
         }
         "_serve" => return super::background::serve(&r, n),
         "attach" => return super::background::attach(&r, n, &args[2..]),

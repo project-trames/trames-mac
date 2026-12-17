@@ -484,11 +484,7 @@ impl Command {
                 );
             }
             pty = true;
-            argv = vec![
-                "/usr/lib/systemd/systemd".into(),
-                "--system".into(),
-                "--unit=multi-user.target".into(),
-            ];
+            argv = trames_distro::systemd::manager_argv();
         }
         if argv.is_empty() && !filesystem && (rootfs.is_some() || storage.is_some()) {
             argv = default_command.to_vec();

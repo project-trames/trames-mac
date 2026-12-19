@@ -10,6 +10,7 @@ jobs:
         with:
           submodules: recursive
       - run: rustup show
+      - uses: ./runtime/.github/actions/cargo-cache
       - run: python3 scripts/check-execution-boundaries.py
       - run: python3 runtime/scripts/build-guest-cli.py
       - run: cargo fmt --all --check

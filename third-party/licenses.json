@@ -19,8 +19,14 @@
     "trames-execution",
     "trames-graphics",
     "trames-host",
+    "trames-host-compute",
     "trames-hvf",
+    "trames-interpreter",
+    "trames-jit-v2",
     "trames-kernel",
+    "trames-kernel-files",
+    "trames-kernel-net",
+    "trames-kvm",
     "trames-linux",
     "trames-mac",
     "trames-memory",
@@ -33,7 +39,8 @@
     "trames-vfs",
     "trames-video",
     "trames-vulkan",
-    "trames-wayland"
+    "trames-wayland",
+    "trames-x86_64"
   ],
   "notice_copies": [],
   "packages": [

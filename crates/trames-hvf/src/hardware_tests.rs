@@ -1222,8 +1222,8 @@ fn late_worker_revalidates_only_changed_chunks_after_journal_expiry() {
         }
         let view = memory.parallel_view(&mut executor.registry).unwrap();
         assert!(matches!(
-            view.hardware_mapping_delta(previous),
-            Err(trames_memory::parallel::HardwareMappingReset::HistoryExpired)
+            view.mm().hardware_mapping_delta(previous),
+            Err(trames_memory::HardwareMappingReset::HistoryExpired)
         ));
     };
     update_cold(&mut memory, &mut executor);

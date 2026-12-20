@@ -486,7 +486,7 @@ impl Executor {
                 }
                 let allocation_error = std::cell::Cell::new(None);
                 if access != Access::Execute
-                    && memory.hardware_ranges_enabled()
+                    && memory.mm().hardware_ranges_enabled()
                     && self.machine.native_ranges_enabled()
                 {
                     // SAFETY: hardware-only View admission, retained canonical

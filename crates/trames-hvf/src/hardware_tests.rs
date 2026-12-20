@@ -2288,7 +2288,7 @@ fn assignment_charges_host_native_time_and_renews_after_finish() {
 #[ignore = "requires Hypervisor entitlement and Apple Silicon"]
 fn shared_ttbr0_live_bbm_preserves_all_cpu_banks_and_retires_old_ram() {
     use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
-    use trames_memory::parallel::AnonymousEdit;
+    use trames_memory::AnonymousEdit;
     unsafe extern "C" {
         fn trames_hvf_test_roots(host: *mut c_void, roots: *mut u64) -> i32;
     }

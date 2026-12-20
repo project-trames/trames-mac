@@ -324,15 +324,7 @@ impl trames_engine::Cpu for Cpu {
         self.outcome(result, memory)
     }
 
-    fn run_quiesced(
-        &mut self,
-        engine: &mut Engine,
-        memory: &mut Memory,
-        registry: &mut trames_memory::parallel::Registry,
-        quantum: Duration,
-    ) -> Option<SliceOutcome> {
-        Some(self.coordinated_slice(engine, memory, registry, quantum))
-    }
+    const QUIESCED: Option<trames_engine::Quiesced<Self>> = Some(Self::coordinated_slice);
     fn begin_execution(
         engine: &mut Engine,
     ) -> Result<Option<std::sync::Arc<dyn trames_engine::ExecutionInterrupt>>, CpuFault> {
@@ -444,15 +436,17 @@ mod tests {
         let (mut cpu, mut memory) = native_stub();
         let mut engine = Engine::default();
         let mut registry = trames_memory::parallel::Registry::default();
+        let quiesced = Cpu::QUIESCED.unwrap();
         cpu.set_vulkan_calls(true);
         assert!(matches!(
-            cpu.run_quiesced(
+            quiesced(
+                &mut cpu,
                 &mut engine,
                 &mut memory,
                 &mut registry,
                 Duration::from_millis(2)
             ),
-            Some(SliceOutcome::NativeCall { pc: 0x100c, .. })
+            SliceOutcome::NativeCall { pc: 0x100c, .. }
         ));
         assert_eq!(cpu.pc(), 0x100c);
         memory
@@ -470,25 +464,27 @@ mod tests {
         cpu.set_pc(0x1000);
         cpu.set_x(8, 172);
         assert!(matches!(
-            cpu.run_quiesced(
+            quiesced(
+                &mut cpu,
                 &mut engine,
                 &mut memory,
                 &mut registry,
                 Duration::from_millis(2)
             ),
-            Some(SliceOutcome::Syscall { instructions: 0 })
+            SliceOutcome::Syscall { instructions: 0 }
         ));
         assert_eq!(cpu.pc(), 0x1004);
         // An infinite guest loop returns under the supplied short quantum;
         // correctness does not depend on a wall-time threshold on the host.
         assert!(matches!(
-            cpu.run_quiesced(
+            quiesced(
+                &mut cpu,
                 &mut engine,
                 &mut memory,
                 &mut registry,
                 Duration::from_micros(100)
             ),
-            Some(SliceOutcome::Yield { instructions: 0 })
+            SliceOutcome::Yield { instructions: 0 }
         ));
         assert_eq!(cpu.pc(), 0x1004);
     }

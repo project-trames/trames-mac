@@ -167,6 +167,7 @@ fn fault(state: &Aarch64State, error: Error) -> CpuFault {
 
 impl trames_engine::Cpu for Cpu {
     type Engine = Engine;
+    type Options = ();
     fn clock_sample() -> Option<trames_engine::ClockSample> {
         crate::clock_sample()
     }
@@ -359,7 +360,13 @@ impl trames_engine::Cpu for Cpu {
     fn set_execution_deadline(engine: &mut Engine, deadline: Option<std::time::Instant>) {
         engine.perf_deadline = deadline;
     }
-    fn run_parallel(&mut self, engine: &mut Engine, memory: &mut View, _: u64) -> SliceOutcome {
+    fn run_scheduled(
+        &mut self,
+        engine: &mut Engine,
+        memory: &mut View,
+        _: Option<u64>,
+        _: bool,
+    ) -> SliceOutcome {
         #[cfg(feature = "diagnostics")]
         crate::macos::diagnostics::binding(&mut self.execution_thread);
         if engine.executor.is_none() {
@@ -637,3 +644,7 @@ mod tests {
         ));
     }
 }
+
+#[cfg(all(test, target_os = "macos", target_arch = "aarch64"))]
+#[path = "../../../runtime/crates/trames-engine/test-support/hardware_remap.rs"]
+mod hardware_remap;

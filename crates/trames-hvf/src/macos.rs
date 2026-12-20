@@ -356,6 +356,7 @@ impl Executor {
     }
     fn synchronize_view(&mut self, memory: &View) -> Result<(), Error> {
         let space = memory
+            .mm()
             .execution_state::<SharedSpace>()
             .ok_or(Error::Unsupported("missing prepared HVF SharedSpace"))?;
         space.ensure_prepared(memory)?;

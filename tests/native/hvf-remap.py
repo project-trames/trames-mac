@@ -15,7 +15,12 @@ def main():
     if platform.system() != "Darwin" or platform.machine() != "arm64":
         print("::notice::HVF mapping tests skipped. Apple Silicon is required.")
         return
-    support = subprocess.check_output(["sysctl", "-n", "kern.hv_support"], text=True).strip()
+    # Virtual macOS runners can omit this OID altogether. -i ignores only
+    # unknown names. Access errors and unexpected values still fail the job.
+    support = subprocess.check_output(["sysctl", "-n", "-i", "kern.hv_support"], text=True).strip()
+    if not support:
+        print("::notice::HVF mapping tests skipped. This runner does not expose kern.hv_support.")
+        return
     if support == "0":
         print("::notice::HVF mapping tests skipped. This runner has no Hypervisor support.")
         return

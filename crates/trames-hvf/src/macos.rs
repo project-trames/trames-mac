@@ -512,7 +512,6 @@ impl Executor {
                         if mapped == Map::Installed {
                             self.translations.blocks += 1;
                         }
-                        chunk.set_version(memory.hardware_mapping_chunk_version(va));
                         return Ok(mapped);
                     }
                 }
@@ -587,7 +586,6 @@ impl Executor {
                     #[cfg(feature = "diagnostics")]
                     diagnostics::count(diagnostics::Count::Export, 1);
                 }
-                chunk.set_version(memory.hardware_mapping_chunk_version(va));
                 Ok::<_, Error>(mapped)
             })?;
             match mapped {

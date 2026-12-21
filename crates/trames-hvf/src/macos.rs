@@ -554,7 +554,7 @@ impl Executor {
                         },
                     )
                 };
-                let trames_memory::parallel::HardwareAdmission {
+                let trames_memory::HardwareAdmission {
                     owner: storage,
                     info,
                     write,

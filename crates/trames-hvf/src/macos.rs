@@ -725,7 +725,7 @@ impl Executor {
                 space.tlb.notify();
             }
             if ran {
-                return space.publish(memory).and(result);
+                return space.publish(memory.mm()).and(result);
             }
         }
         result

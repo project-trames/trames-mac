@@ -4,10 +4,7 @@ use trames_execution::{
     run_request::{Requests, MEMORY, ORDINARY, TLB},
     Aarch64State, ExecutionExit, ExitReason, Features, InstructionCount, SmeState,
 };
-use trames_memory::{
-    parallel::{Registry, View},
-    Access, HardwareWait, Memory, MemoryError, PAGE_SIZE,
-};
+use trames_memory::{Access, HardwareWait, Memory, MemoryError, TaskMemory, PAGE_SIZE};
 #[cfg(feature = "diagnostics")]
 #[path = "diagnostics.rs"]
 pub(crate) mod diagnostics;
@@ -244,7 +241,6 @@ pub struct Executor {
     slot: usize,
     #[cfg(test)]
     translations: TranslationStats,
-    registry: Registry,
     wait: Option<Arc<HardwareWait>>,
     assignment: bool,
     deadline: Option<std::time::Instant>,
@@ -255,8 +251,7 @@ impl Executor {
         assert_eq!(std::mem::size_of::<Aarch64State>(), 816);
         let machine = Machine::shared()?;
         let host = machine.cpu()?;
-        let mut registry = Registry::default();
-        registry.use_hardware();
+
         let interrupt = Arc::new(Interrupt {
             cpu: std::sync::Mutex::new(Some(unsafe { trames_hvf_cpu_identifier(host.as_ptr()) })),
             requested: Requests::default(),
@@ -277,7 +272,7 @@ impl Executor {
             slot: unsafe { trames_hvf_cpu_slot(host.as_ptr()) } as usize,
             #[cfg(test)]
             translations: TranslationStats::default(),
-            registry,
+
             wait: None,
             assignment: false,
             deadline: None,
@@ -331,12 +326,12 @@ impl Executor {
     pub fn take_wait(&mut self) -> Option<Arc<HardwareWait>> {
         self.wait.take()
     }
-    pub fn prepare_memory(memory: &mut Memory, registry: &mut Registry) -> Result<(), MemoryError> {
-        SharedSpace::prepare(memory, registry)
+    pub fn prepare_memory(memory: &mut Memory) -> Result<(), MemoryError> {
+        SharedSpace::prepare(memory)
     }
     /// Withdraw a stopped original mm's aliases before its next execution.
     pub fn synchronize(&mut self, memory: &Memory) -> Result<(), Error> {
-        if !memory.parallel_views_quiescent() {
+        if !memory.tasks_idle() {
             return Err(Error::Unsupported("active execution Views"));
         }
         if let Some(space) = memory.execution_state::<SharedSpace>() {
@@ -354,12 +349,12 @@ impl Executor {
     fn space(&self) -> &Arc<SharedSpace> {
         self.current_space.as_ref().expect("prepared HVF mm")
     }
-    fn synchronize_view(&mut self, memory: &View) -> Result<(), Error> {
+    fn synchronize_task(&mut self, memory: &TaskMemory) -> Result<(), Error> {
         let space = memory
             .mm()
             .execution_state::<SharedSpace>()
             .ok_or(Error::Unsupported("missing prepared HVF SharedSpace"))?;
-        space.ensure_prepared(memory)?;
+        space.ensure_prepared(memory.mm())?;
         if !Arc::ptr_eq(&space.vm, &self.machine) {
             return Err(Error::Unsupported("HVF mm belongs to another VM"));
         }
@@ -373,7 +368,9 @@ impl Executor {
         {
             #[cfg(feature = "diagnostics")]
             diagnostics::count(diagnostics::Count::RootSwitch, 1);
-            let lease = space.tlb.register(self.slot, &self.interrupt);
+            let lease = space
+                .tlb
+                .register_mm(memory.mm(), self.slot, &self.interrupt);
             self.retiring_space = self
                 .current_space
                 .replace(space.clone())
@@ -430,7 +427,7 @@ impl Executor {
         }
         Ok(())
     }
-    fn fault(&mut self, memory: &mut View, event: &HostExit) -> Result<(), Error> {
+    fn fault(&mut self, memory: &mut TaskMemory, event: &HostExit) -> Result<(), Error> {
         #[cfg(feature = "diagnostics")]
         diagnostics::count(diagnostics::Count::Fault, 1);
         #[cfg(test)]
@@ -474,9 +471,11 @@ impl Executor {
         }
         let address = event.address & 0x00ff_ffff_ffff_ffff;
         let va = address & !(PAGE_SIZE - 1);
+        let mut retried = false;
         loop {
             let space = self.space().clone();
-            let mapped = memory.with_mapping_read(|memory| {
+            let task = memory.fault();
+            let mapped = task.mm().with_hosted_root(|memory| {
                 let mut chunk = space.tables.lock(va);
                 if let Some(generation) = chunk.pending() {
                     return Ok(Map::Flush(generation));
@@ -489,7 +488,7 @@ impl Executor {
                     && memory.mm().hardware_ranges_enabled()
                     && self.machine.native_ranges_enabled()
                 {
-                    // SAFETY: hardware-only View admission, retained canonical
+                    // SAFETY: hardware-only TaskMemory admission, retained canonical
                     // RAM, mapping read gate and the original 2MiB shard guard.
                     let range = unsafe {
                         memory.export_hardware_range(va, || {
@@ -517,10 +516,11 @@ impl Executor {
                 }
                 #[cfg(feature = "diagnostics")]
                 let created = std::cell::Cell::new(false);
-                // SAFETY: same original shared memory admission; the control
+                // SAFETY: the original mapping reader covers installation. The
                 // table retains this canonical owner until acknowledged removal.
                 let exported = unsafe {
-                    memory.admit_hardware_page(
+                    memory.resolve_hosted(
+                        &task,
                         address,
                         access,
                         |bytes| {
@@ -587,8 +587,32 @@ impl Executor {
                     diagnostics::count(diagnostics::Count::Export, 1);
                 }
                 Ok::<_, Error>(mapped)
-            })?;
-            match mapped {
+            });
+            if let Err(Error::Memory(error)) = &mapped {
+                if !retried {
+                    let failed = std::cell::Cell::new(None);
+                    // SAFETY: the current registered vCPU has stopped, with
+                    // mandatory TLB service before return to user mode.
+                    let retry = unsafe {
+                        self.tlb_lease.as_ref().unwrap().retry_private_write(
+                            &task,
+                            error,
+                            |bytes| {
+                                self.machine.allocate(Some(bytes)).map_err(|error| {
+                                    failed.set(Some(error));
+                                    MemoryError::BackingIo(5)
+                                })
+                            },
+                        )
+                    };
+                    let retry = retry.map_err(|e| failed.take().unwrap_or(Error::Memory(e)))?;
+                    if retry {
+                        retried = true;
+                        continue;
+                    }
+                }
+            }
+            match mapped? {
                 Map::Flush(generation) => self.finish_mapping(generation)?,
                 Map::Installed | Map::Present => return self.service_shared(false),
             }
@@ -600,20 +624,20 @@ impl Executor {
         memory: &mut Memory,
         quantum: Duration,
     ) -> Result<ExecutionExit, Error> {
-        SharedSpace::prepare(memory, &mut self.registry)?;
+        SharedSpace::prepare(memory)?;
         let mut view = memory
-            .parallel_view(&mut self.registry)
+            .task_memory()
             .ok_or(Error::Unsupported("hardware view admission"))?;
-        view.enable_hardware();
+
         let result = self.run_parallel(state, &mut view, quantum);
         drop(view);
-        memory.commit_parallel()?;
+        memory.publish_joined()?;
         result
     }
     pub fn run_parallel(
         &mut self,
         state: &mut Aarch64State,
-        memory: &mut View,
+        memory: &mut TaskMemory,
         quantum: Duration,
     ) -> Result<ExecutionExit, Error> {
         if state.tpidr2_el0 != 0 {
@@ -632,7 +656,7 @@ impl Executor {
         state: &mut Aarch64State,
         registers: &mut Option<Box<SmeState>>,
         vl: u16,
-        memory: &mut View,
+        memory: &mut TaskMemory,
         quantum: Duration,
     ) -> Result<ExecutionExit, Error> {
         if registers
@@ -702,20 +726,20 @@ impl Executor {
         memory: &mut Memory,
         quantum: Duration,
     ) -> Result<ExecutionExit, Error> {
-        SharedSpace::prepare(memory, &mut self.registry)?;
+        SharedSpace::prepare(memory)?;
         let mut view = memory
-            .parallel_view(&mut self.registry)
+            .task_memory()
             .ok_or(Error::Unsupported("hardware view admission"))?;
-        view.enable_hardware();
+
         let result = self.run_parallel_sme(state, registers, vl, &mut view, quantum);
         drop(view);
-        memory.commit_parallel()?;
+        memory.publish_joined()?;
         result
     }
     fn run_parallel_inner(
         &mut self,
         state: &mut Aarch64State,
-        memory: &mut View,
+        memory: &mut TaskMemory,
         quantum: Duration,
     ) -> Result<ExecutionExit, Error> {
         let mut ran = false;
@@ -733,12 +757,11 @@ impl Executor {
     fn run_memory(
         &mut self,
         state: &mut Aarch64State,
-        memory: &mut View,
+        memory: &mut TaskMemory,
         quantum: Duration,
         ran: &mut bool,
     ) -> Result<ExecutionExit, Error> {
         self.wait = None;
-        memory.refresh_mappings();
         let requested = self.interrupt.requested.take();
         self.service_shared(requested & TLB != 0)?;
         if requested & !TLB != 0 {
@@ -756,7 +779,7 @@ impl Executor {
                 instructions: InstructionCount::Unavailable,
             });
         }
-        self.synchronize_view(memory)?;
+        self.synchronize_task(memory)?;
         let reuse_timer = retained == Some(deadline);
         let mut continue_fault = false;
         loop {

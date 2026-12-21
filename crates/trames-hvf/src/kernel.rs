@@ -6,7 +6,7 @@ use trames_engine::{CpuFault, DecodeStats, SliceOutcome};
 use trames_execution::{
     Aarch64State, ExecutionExit, ExitReason, Features, Registers, SmeConfig, SmeState,
 };
-use trames_memory::{parallel::View, CpuMemory, Memory, MemoryError};
+use trames_memory::{CpuMemory, Memory, MemoryError, TaskMemory};
 
 #[derive(Clone, Default)]
 pub struct Cpu {
@@ -37,7 +37,7 @@ impl Cpu {
         &mut self,
         engine: &mut Engine,
         memory: &mut Memory,
-        registry: &mut trames_memory::parallel::Registry,
+
         quantum: Duration,
     ) -> SliceOutcome {
         #[cfg(feature = "diagnostics")]
@@ -49,11 +49,11 @@ impl Cpu {
             }
         }
         let result = (|| {
-            <Self as trames_engine::Cpu>::prepare_hardware_memory(memory, registry)?;
+            <Self as trames_engine::Cpu>::initialize_mm(memory)?;
             let mut view = memory
-                .parallel_view(registry)
-                .ok_or(Error::Unsupported("hardware view admission"))?;
-            view.enable_hardware();
+                .attach_hardware()
+                .ok_or(Error::Unsupported("hardware task admission"))?;
+
             let executor = engine.executor.as_mut().unwrap();
             let result = if <Self as trames_engine::Cpu>::sme_config(self).is_some() {
                 executor.run_parallel_sme(
@@ -67,7 +67,7 @@ impl Cpu {
                 executor.run_parallel(&mut self.state, &mut view, quantum)
             };
             drop(view);
-            memory.commit_parallel()?;
+            memory.publish_joined()?;
             result
         })();
         self.outcome(result, memory)
@@ -166,6 +166,7 @@ fn fault(state: &Aarch64State, error: Error) -> CpuFault {
 }
 
 impl trames_engine::Cpu for Cpu {
+    type Access = TaskMemory;
     type Engine = Engine;
     type Options = ();
     fn clock_sample() -> Option<trames_engine::ClockSample> {
@@ -194,7 +195,7 @@ impl trames_engine::Cpu for Cpu {
         crate::feature_names()
     }
     // Every worker owns its thread-affine vCPU; physical bytes are shared
-    // through the common frozen View and its hardware host-borrow gate.
+    // through the common frozen TaskMemory and its hardware host-borrow gate.
     const EXACT_INSTRUCTIONS: bool = false;
     fn new(pc: u64, sp: u64) -> Self {
         Self {
@@ -343,14 +344,8 @@ impl trames_engine::Cpu for Cpu {
             executor.finish_assignment();
         }
     }
-    fn prepare_hardware_memory(
-        memory: &mut Memory,
-        registry: &mut trames_memory::parallel::Registry,
-    ) -> Result<(), MemoryError> {
-        Executor::prepare_memory(memory, registry)
-    }
-    fn prepare_hardware_view(view: &mut View) {
-        view.enable_hardware();
+    fn initialize_mm(memory: &mut Memory) -> Result<(), MemoryError> {
+        Executor::prepare_memory(memory)
     }
     fn take_hardware_wait(
         engine: &mut Engine,
@@ -363,7 +358,7 @@ impl trames_engine::Cpu for Cpu {
     fn run_scheduled(
         &mut self,
         engine: &mut Engine,
-        memory: &mut View,
+        memory: &mut TaskMemory,
         _: Option<u64>,
         _: bool,
     ) -> SliceOutcome {
@@ -442,17 +437,11 @@ mod tests {
     fn quiesced_run_has_a_hardware_deadline_and_returns_unhandled_exits() {
         let (mut cpu, mut memory) = native_stub();
         let mut engine = Engine::default();
-        let mut registry = trames_memory::parallel::Registry::default();
+
         let quiesced = Cpu::QUIESCED.unwrap();
         cpu.set_vulkan_calls(true);
         assert!(matches!(
-            quiesced(
-                &mut cpu,
-                &mut engine,
-                &mut memory,
-                &mut registry,
-                Duration::from_millis(2)
-            ),
+            quiesced(&mut cpu, &mut engine, &mut memory, Duration::from_millis(2)),
             SliceOutcome::NativeCall { pc: 0x100c, .. }
         ));
         assert_eq!(cpu.pc(), 0x100c);
@@ -471,13 +460,7 @@ mod tests {
         cpu.set_pc(0x1000);
         cpu.set_x(8, 172);
         assert!(matches!(
-            quiesced(
-                &mut cpu,
-                &mut engine,
-                &mut memory,
-                &mut registry,
-                Duration::from_millis(2)
-            ),
+            quiesced(&mut cpu, &mut engine, &mut memory, Duration::from_millis(2)),
             SliceOutcome::Syscall { instructions: 0 }
         ));
         assert_eq!(cpu.pc(), 0x1004);
@@ -488,7 +471,6 @@ mod tests {
                 &mut cpu,
                 &mut engine,
                 &mut memory,
-                &mut registry,
                 Duration::from_micros(100)
             ),
             SliceOutcome::Yield { instructions: 0 }

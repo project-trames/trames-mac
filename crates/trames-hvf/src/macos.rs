@@ -188,14 +188,20 @@ pub struct Interrupt {
 }
 impl Interrupt {
     fn request(&self, reason: u8) -> bool {
-        let running = self.requested.request(reason);
-        if running {
-            let _ = self.kick();
-        }
-        running
+        // Scheduler kicks are best-effort. The reason stays published until
+        // the user run exits, including when HVF has already cancelled it.
+        self.requested
+            .interrupt_once(reason, || self.kick())
+            .unwrap_or(true)
     }
     fn kick(&self) -> Result<(), Error> {
         let cpu = self.cpu.lock().unwrap();
+        // A sender can be descheduled after observing Running. Once the
+        // owner has left it there is no user run to interrupt. In particular
+        // a pending TLB flush must be allowed to finish on the same vCPU.
+        if !self.requested.running() {
+            return Ok(());
+        }
         if let Some(cpu) = *cpu {
             // SAFETY: the object lock excludes CPU destruction/ID reuse. The
             // request belongs to this native run, never a later worker binding.
@@ -207,11 +213,7 @@ impl Interrupt {
 impl trames_memory::TlbInterrupt for Interrupt {
     type Error = Error;
     fn request_tlb(&self) -> Result<bool, Error> {
-        let running = self.requested.request_tlb();
-        if running {
-            self.kick()?;
-        }
-        Ok(running)
+        self.requested.interrupt_once(TLB, || self.kick())
     }
     fn running(&self) -> bool {
         self.requested.running()

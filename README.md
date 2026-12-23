@@ -51,6 +51,12 @@ Trames Mac bridges Linux command-line workflows and graphical applications direc
 
 ---
 
+### Optional Guest sessions
+
+Hosted remains the default. To bundle a Guest profile, set `TRAMES_SESSION_IMAGES` to a directory of matching arm64 HVF session images before building. Set `TRAMES_BUILD_CHANNEL=stable` and run `bash scripts/build-mac.sh` for a stable package. The images must come from the same Runtime revision as the monitor.
+
+With `session-4-4096.ram` installed, try `trames env run NAME --kernel guest --offline --cpus 4 --memory-mib 4096 -- /bin/true` on a stopped test environment. Use `--outbound` in place of `--offline` for outbound networking. Keep environments that rely on host directory shares or listening ports reachable from the host on Hosted.
+
 ## Architecture
 
 Unlike traditional virtual machines that boot a guest Linux kernel inside QEMU or Lima, Trames Mac uses HVF strictly as an **execution sandbox**:

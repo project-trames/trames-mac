@@ -45,11 +45,10 @@ fn sme_syscall_and_cross_thread_migration_preserve_za_zt_and_tls() {
         &raw const trames_sme_test_begin,
         &raw const trames_sme_test_end,
     );
-    let mut registry = Registry::default();
-    registry.use_hardware();
-    Executor::prepare_memory(&mut m, &mut registry).unwrap();
-    let mut view = m.parallel_view(&mut registry).unwrap();
-    view.enable_hardware();
+
+    Executor::prepare_memory(&mut m).unwrap();
+    let mut view = m.task_memory().unwrap();
+
     let mut s = state();
     let mut r = None;
     loop {
@@ -89,7 +88,7 @@ fn sme_syscall_and_cross_thread_migration_preserve_za_zt_and_tls() {
     matrix(r.as_ref().unwrap(), 4.0);
     assert_eq!(s.registers[3], 0x713);
     drop(view);
-    m.commit_parallel().unwrap();
+    m.publish_joined().unwrap();
     assert_eq!(m.read_array::<64>(0x20040).unwrap(), [0xa7; 64]);
 }
 #[test]
@@ -104,11 +103,10 @@ fn sme_timer_exit_preserves_streaming_vectors_and_predicates() {
         &raw const trames_sme_yield_begin,
         &raw const trames_sme_yield_end,
     );
-    let mut registry = Registry::default();
-    registry.use_hardware();
-    Executor::prepare_memory(&mut m, &mut registry).unwrap();
-    let mut view = m.parallel_view(&mut registry).unwrap();
-    view.enable_hardware();
+
+    Executor::prepare_memory(&mut m).unwrap();
+    let mut view = m.task_memory().unwrap();
+
     let mut s = state();
     let mut r = None;
     let target = 0x10000

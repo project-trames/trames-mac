@@ -99,20 +99,26 @@ fn host_borrow_parks_hardware_and_fires_one_readiness_notification() {
     let _owner = Executor::new().unwrap();
     let machine = Machine::shared().unwrap();
     let mut memory = memory();
-    let mut registry = Registry::default();
-    registry.use_hardware();
-    Executor::prepare_memory(&mut memory, &mut registry).unwrap();
-    let mut view = memory.parallel_view(&mut registry).unwrap();
-    view.enable_hardware();
-    // SAFETY: all views use hardware mode, no pins, unpublished/native aliases.
-    let (storage, _) = unsafe {
-        view.export_hardware_page(0x20000, Access::Write, |bytes| {
-            machine
-                .allocate(bytes)
-                .map_err(|_| MemoryError::BackingIo(5))
-        })
+
+    Executor::prepare_memory(&mut memory).unwrap();
+    let mut view = memory.task_memory().unwrap();
+
+    // SAFETY: the root holds only anonymous data with no outstanding aliases.
+    let storage = unsafe {
+        view.mm().hosted_root().resolve_hosted(
+            &view.fault(),
+            0x20000,
+            Access::Write,
+            |bytes| {
+                machine
+                    .allocate(bytes)
+                    .map_err(|_| MemoryError::BackingIo(5))
+            },
+            |_| panic!("anonymous page"),
+        )
     }
-    .unwrap();
+    .unwrap()
+    .owner;
     storage.begin_host_access();
     let (tx, rx) = mpsc::channel();
     let worker = std::thread::spawn(move || {
@@ -145,7 +151,7 @@ fn host_borrow_parks_hardware_and_fires_one_readiness_notification() {
     storage.end_host_access();
     worker.join().unwrap();
     assert!(wait.ready());
-    memory.commit_parallel().unwrap();
+    memory.publish_joined().unwrap();
     assert_eq!(u64::from_le_bytes(memory.read_array(0x20000).unwrap()), 16);
 }
 #[test]
@@ -471,11 +477,10 @@ fn raw_host_reads_can_race_hardware_without_gate_or_torn_aligned_words() {
     memory
         .write_array(0x20000, 0x55aa55aa55aa55aau64.to_le_bytes())
         .unwrap();
-    let mut registry = Registry::default();
-    registry.use_hardware();
-    Executor::prepare_memory(&mut memory, &mut registry).unwrap();
-    let mut view = memory.parallel_view(&mut registry).unwrap();
-    view.enable_hardware();
+
+    Executor::prepare_memory(&mut memory).unwrap();
+    let mut view = memory.task_memory().unwrap();
+
     let reader = view.clone();
     let (tx, rx) = mpsc::channel();
     let worker = std::thread::spawn(move || {
@@ -504,7 +509,7 @@ fn raw_host_reads_can_race_hardware_without_gate_or_torn_aligned_words() {
     }
     drop(reader);
     worker.join().unwrap();
-    memory.commit_parallel().unwrap();
+    memory.publish_joined().unwrap();
 }
 
 #[test]
@@ -529,11 +534,10 @@ fn host_code_writes_publish_only_their_range_without_consumer_rescans() {
     memory
         .write_array(0x10004, 0xd4000001u32.to_le_bytes())
         .unwrap();
-    let mut registry = Registry::default();
-    registry.use_hardware();
-    Executor::prepare_memory(&mut memory, &mut registry).unwrap();
-    let mut view = memory.parallel_view(&mut registry).unwrap();
-    view.enable_hardware();
+
+    Executor::prepare_memory(&mut memory).unwrap();
+    let mut view = memory.task_memory().unwrap();
+
     let mut writer = view.clone();
     for expected in [7, 9, 13, 15, 17] {
         writer
@@ -565,7 +569,7 @@ fn host_code_writes_publish_only_their_range_without_consumer_rescans() {
     assert_eq!(executor.translation_stats().exports, 1);
     drop(writer);
     drop(view);
-    memory.commit_parallel().unwrap();
+    memory.publish_joined().unwrap();
 }
 
 #[test]
@@ -602,13 +606,13 @@ fn one_mapping_change_checks_one_cached_page() {
 
 #[test]
 #[ignore = "requires Hypervisor entitlement and Apple Silicon"]
-fn serial_and_worker_dispatch_keep_one_snapshot_registration_domain() {
+fn serial_and_worker_dispatch_keep_one_mm_registration_domain() {
     use trames_engine::{Cpu as _, SliceOutcome};
     let mut memory = memory();
-    let mut registry = Registry::default();
+
     let mut serial = crate::kernel::Cpu::default();
     let mut engine = crate::kernel::Engine::default();
-    let (send, receive) = mpsc::sync_channel::<Option<trames_memory::parallel::View>>(0);
+    let (send, receive) = mpsc::sync_channel::<Option<trames_memory::TaskMemory>>(0);
     let (done, joined) = mpsc::sync_channel(0);
     let worker = std::thread::spawn(move || {
         let mut executor = Executor::new().unwrap();
@@ -630,40 +634,37 @@ fn serial_and_worker_dispatch_keep_one_snapshot_registration_domain() {
             done.send(()).unwrap();
         }
     });
-    registry.use_hardware();
-    Executor::prepare_memory(&mut memory, &mut registry).unwrap();
-    drop(memory.parallel_view(&mut registry).unwrap());
-    assert_eq!(registry.metrics.full_rebuilds, 1);
+
+    Executor::prepare_memory(&mut memory).unwrap();
+    drop(memory.task_memory().unwrap());
+    assert!(!memory.has_software_translations());
     for round in 0..8 {
         serial.restore_architectural_state(&state());
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
             assert!(Instant::now() < deadline);
-            match serial
-                .run_quiesced(
-                    &mut engine,
-                    &mut memory,
-                    &mut registry,
-                    Duration::from_millis(2),
-                )
-                .unwrap()
-            {
+            match crate::kernel::Cpu::QUIESCED.unwrap()(
+                &mut serial,
+                &mut engine,
+                &mut memory,
+                Duration::from_millis(2),
+            ) {
                 SliceOutcome::Syscall { .. } => break,
                 SliceOutcome::Yield { .. } => {}
                 outcome => panic!("unexpected serial outcome: {outcome:?}"),
             }
         }
-        let mut view = memory.parallel_view(&mut registry).unwrap();
-        view.enable_hardware();
+        let view = memory.task_memory().unwrap();
+
         send.send(Some(view)).unwrap();
         joined.recv_timeout(Duration::from_secs(5)).unwrap();
-        memory.commit_parallel().unwrap();
+        memory.publish_joined().unwrap();
         assert_eq!(
             u64::from_le_bytes(memory.read_array(0x20000).unwrap()),
             17 + round * 2
         );
-        assert_eq!(
-            registry.metrics.full_rebuilds, 1,
+        assert!(
+            !memory.has_software_translations(),
             "CPU dispatch changes cannot rebuild the address space"
         );
     }
@@ -746,14 +747,13 @@ fn guest_code_stores_use_guest_cache_maintenance_across_cpus() {
             .unwrap();
     }
     memory.protect(0x30000, PAGE_SIZE, Permissions::RX).unwrap();
-    let mut registry = Registry::default();
-    registry.use_hardware();
-    Executor::prepare_memory(&mut memory, &mut registry).unwrap();
-    let mut reader = memory.parallel_view(&mut registry).unwrap();
-    reader.enable_hardware();
+
+    Executor::prepare_memory(&mut memory).unwrap();
+    let mut reader = memory.task_memory().unwrap();
+
     let writer = reader.clone();
     let mut executor = Executor::new().unwrap();
-    let run = |executor: &mut Executor, view: &mut View, cpu: &mut Aarch64State| {
+    let run = |executor: &mut Executor, view: &mut TaskMemory, cpu: &mut Aarch64State| {
         let deadline = Instant::now() + Duration::from_secs(3);
         loop {
             assert!(Instant::now() < deadline);
@@ -771,7 +771,9 @@ fn guest_code_stores_use_guest_cache_maintenance_across_cpus() {
     run(&mut executor, &mut reader, &mut cpu);
     assert_eq!(cpu.registers[0], 7);
     let revision = reader
-        .hardware_page_info(0x10000)
+        .mm()
+        .hosted_root()
+        .page_info(0x10000)
         .unwrap()
         .instruction_revision;
     let (request, requests) = mpsc::channel();
@@ -796,7 +798,9 @@ fn guest_code_stores_use_guest_cache_maintenance_across_cpus() {
         assert_eq!(cpu.registers[0], expected);
         assert_eq!(
             reader
-                .hardware_page_info(0x10000)
+                .mm()
+                .hosted_root()
+                .page_info(0x10000)
                 .unwrap()
                 .instruction_revision,
             revision
@@ -806,7 +810,7 @@ fn guest_code_stores_use_guest_cache_maintenance_across_cpus() {
     drop(request);
     worker.join().unwrap();
     drop(reader);
-    memory.commit_parallel().unwrap();
+    memory.publish_joined().unwrap();
 }
 
 #[test]
@@ -1219,13 +1223,13 @@ fn late_worker_revalidates_only_changed_chunks_after_journal_expiry() {
                     },
                 )
                 .unwrap();
-            drop(memory.parallel_view(&mut executor.registry).unwrap());
-            memory.commit_parallel().unwrap();
+            drop(memory.task_memory().unwrap());
+            memory.publish_joined().unwrap();
         }
-        let view = memory.parallel_view(&mut executor.registry).unwrap();
+        let view = memory.task_memory().unwrap();
         assert!(matches!(
-            view.hardware_mapping_delta(previous),
-            Err(trames_memory::parallel::HardwareMappingReset::HistoryExpired)
+            view.mm().hardware_mapping_delta(previous),
+            Err(trames_memory::HardwareMappingReset::HistoryExpired)
         ));
     };
     update_cold(&mut memory, &mut executor);
@@ -1504,7 +1508,7 @@ fn native_range_has_one_fault_for_all_512_pages_and_sparse_real_residency() {
         );
     }
     memory.unmap(0x200000, 1 << 21).unwrap();
-    Executor::prepare_memory(&mut memory, &mut executor.registry).unwrap();
+    Executor::prepare_memory(&mut memory).unwrap();
     memory.reclaim_unused();
     assert_eq!(
         executor.machine.stats().native_range_bytes,
@@ -2171,11 +2175,10 @@ fn worker_assignment_retains_deadline_across_svc_and_native_traps() {
     m.write_array(0x10008, trames_accel::native::INSTRUCTION.to_le_bytes())
         .unwrap();
     m.protect(0x10000, PAGE_SIZE, Permissions::RX).unwrap();
-    let mut registry = Registry::default();
-    registry.use_hardware();
-    Executor::prepare_memory(&mut m, &mut registry).unwrap();
-    let mut view = m.parallel_view(&mut registry).unwrap();
-    view.enable_hardware();
+
+    Executor::prepare_memory(&mut m).unwrap();
+    let mut view = m.task_memory().unwrap();
+
     let mut s = patterned_state(3);
     // Warm translations before observing the assignment's timer count.
     e.run_parallel(&mut s, &mut view, Duration::from_millis(100))
@@ -2250,11 +2253,10 @@ fn worker_assignment_retains_deadline_across_svc_and_native_traps() {
 fn assignment_charges_host_native_time_and_renews_after_finish() {
     let mut e = Executor::new().unwrap();
     let mut m = context_memory(0xd4000001);
-    let mut registry = Registry::default();
-    registry.use_hardware();
-    Executor::prepare_memory(&mut m, &mut registry).unwrap();
-    let mut view = m.parallel_view(&mut registry).unwrap();
-    view.enable_hardware();
+
+    Executor::prepare_memory(&mut m).unwrap();
+    let mut view = m.task_memory().unwrap();
+
     let mut s = state();
     e.run_parallel(&mut s, &mut view, Duration::from_millis(100))
         .unwrap();
@@ -2290,7 +2292,7 @@ fn assignment_charges_host_native_time_and_renews_after_finish() {
 #[ignore = "requires Hypervisor entitlement and Apple Silicon"]
 fn shared_ttbr0_live_bbm_preserves_all_cpu_banks_and_retires_old_ram() {
     use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
-    use trames_memory::parallel::AnonymousEdit;
+    use trames_memory::AnonymousEdit;
     unsafe extern "C" {
         fn trames_hvf_test_roots(host: *mut c_void, roots: *mut u64) -> i32;
     }
@@ -2320,28 +2322,35 @@ fn shared_ttbr0_live_bbm_preserves_all_cpu_banks_and_retires_old_ram() {
     memory
         .map(OUTPUT, cpus as u64 * PAGE_SIZE, Permissions::RW)
         .unwrap();
-    let mut registry = Registry::default();
-    Executor::prepare_memory(&mut memory, &mut registry).unwrap();
+
+    Executor::prepare_memory(&mut memory).unwrap();
     let space = shared(&memory);
     let machine = space.vm.clone();
     assert!(
         space.tables.binding(TARGET).unwrap().1,
         "start from a real shared 2MiB block"
     );
-    let mut control = memory.parallel_view(&mut registry).unwrap();
-    control.enable_hardware();
+    let control = memory.task_memory().unwrap();
+
     let mut outputs = Vec::new();
     for i in 0..cpus {
         // SAFETY: canonical hardware-only admission, no safe byte borrow spans
         // execution. Retained output owners keep aligned raw atomic words live.
-        let (storage, _) = unsafe {
-            control.export_hardware_page(OUTPUT + i as u64 * PAGE_SIZE, Access::Write, |bytes| {
-                machine
-                    .allocate(bytes)
-                    .map_err(|_| MemoryError::BackingIo(5))
-            })
+        let storage = unsafe {
+            control.mm().hosted_root().resolve_hosted(
+                &control.fault(),
+                OUTPUT + i as u64 * PAGE_SIZE,
+                Access::Write,
+                |bytes| {
+                    machine
+                        .allocate(bytes)
+                        .map_err(|_| MemoryError::BackingIo(5))
+                },
+                |_| panic!("anonymous page"),
+            )
         }
-        .unwrap();
+        .unwrap()
+        .owner;
         unsafe { &*storage.pointer().cast::<AtomicU64>() }.store(u64::MAX, Relaxed);
         outputs.push(storage);
     }
@@ -2357,7 +2366,7 @@ fn shared_ttbr0_live_bbm_preserves_all_cpu_banks_and_retires_old_ram() {
             cpu.registers[0] = TARGET;
             cpu.registers[2] = OUTPUT + i as u64 * PAGE_SIZE;
             let expected = cpu.clone();
-            executor.synchronize_view(&view).unwrap();
+            executor.synchronize_task(&view).unwrap();
             let mut roots = [0; 5];
             check(unsafe { trames_hvf_test_roots(executor.host.as_ptr(), roots.as_mut_ptr()) })
                 .unwrap();
@@ -2407,18 +2416,24 @@ fn shared_ttbr0_live_bbm_preserves_all_cpu_banks_and_retires_old_ram() {
                 .unwrap();
             generations += 1;
         }
-        let owner = control.with_mapping_read(|view| {
+        let owner = control.mm().with_hosted_root(|root| {
             // SAFETY: same mapping read gate and original canonical ownership
             // as production faults; no PTE is installed by this test producer.
             unsafe {
-                view.export_hardware_page(TARGET, Access::Write, |bytes| {
-                    machine
-                        .allocate(bytes)
-                        .map_err(|_| MemoryError::BackingIo(5))
-                })
+                root.resolve_hosted(
+                    &control.fault(),
+                    TARGET,
+                    Access::Write,
+                    |bytes| {
+                        machine
+                            .allocate(bytes)
+                            .map_err(|_| MemoryError::BackingIo(5))
+                    },
+                    |_| Err(MemoryError::BackingIo(95)),
+                )
             }
             .unwrap()
-            .0
+            .owner
         });
         // Hardware and host aligned words share the ISA's ordinary atomicity;
         // no &mut byte slice or software read loan aliases this publication.
@@ -2449,7 +2464,7 @@ fn shared_ttbr0_live_bbm_preserves_all_cpu_banks_and_retires_old_ram() {
     }
     assert!(space.tables.retired_count() == 0);
     drop(control);
-    memory.commit_parallel().unwrap();
+    memory.publish_joined().unwrap();
     assert_eq!(memory.read_array::<8>(TARGET).unwrap(), 32u64.to_le_bytes());
     assert!(
         old_owners[..31].iter().all(|old| old.upgrade().is_none()),

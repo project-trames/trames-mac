@@ -591,7 +591,10 @@ static int finish_run(struct host *h, struct state *s, struct result *out,
         // Complete a bounded pending exception adapter, never enter EL0 with
         // an expired timer masked. The marker also covers cancellation between
         // the final save and HVC. It is not a cross-thread publication flag.
-        for (unsigned attempt=0;attempt<4;attempt++) {
+        // A cancellation is not a failed save. The adapter cannot enter
+        // EL0 here, the timer is masked and repeated requests for the same
+        // reason do not send another kick until this user run has ended.
+        for (;;) {
             if (h->context->complete) return context_result(h,s,out);
             if ((e=hv_vcpu_set_vtimer_mask(h->cpu,true))) return (int)e;
             h->registers.entries++;
@@ -603,7 +606,6 @@ static int finish_run(struct host *h, struct state *s, struct result *out,
                 (e=hv_vcpu_get_reg(h->cpu,HV_REG_CPSR,&pstate))) return (int)e;
             if ((pstate&15)!=5 || !in_save(pc)) return -2;
         }
-        return -2;
     }
     if ((pstate&15)!=0) return -2;
     // Timer/cancellation and stage-two faults may stop in EL0 without taking a
@@ -646,7 +648,10 @@ int trames_hvf_flush_user(struct host *h) {
     if ((e=hv_vcpu_set_vtimer_mask(h->cpu,true)) ||
         (e=hv_vcpu_set_reg(h->cpu,HV_REG_CPSR,0x3c5)) ||
         (e=hv_vcpu_set_reg(h->cpu,HV_REG_PC,VECTOR_VA+(uint64_t)(trames_hvf_flush_begin-trames_hvf_vectors_begin)))) return (int)e;
-    for (unsigned attempt=0;attempt<4;attempt++) {
+    // User execution is no longer admitted. A late cancellation may stop
+    // the maintenance stub at any instruction. Resume the exact EL1 PC and
+    // acknowledge the generation only after the post-ISB HVC.
+    for (;;) {
         h->registers.entries++;
         if ((e=hv_vcpu_run(h->cpu))) return (int)e;
         if (h->exit->reason==HV_EXIT_REASON_EXCEPTION &&
@@ -657,8 +662,14 @@ int trames_hvf_flush_user(struct host *h) {
             return 0;
         }
         if (h->exit->reason!=HV_EXIT_REASON_CANCELED && h->exit->reason!=HV_EXIT_REASON_VTIMER_ACTIVATED) return -2;
+        uint64_t pc, pstate;
+        if ((e=hv_vcpu_get_reg(h->cpu,HV_REG_PC,&pc)) ||
+            (e=hv_vcpu_get_reg(h->cpu,HV_REG_CPSR,&pstate))) return (int)e;
+        if ((pstate&15)!=5 || pc<VECTOR_VA+(uint64_t)(trames_hvf_flush_begin-trames_hvf_vectors_begin) ||
+            pc>=VECTOR_VA+(uint64_t)(trames_hvf_vectors_end-trames_hvf_vectors_begin)) return -2;
+        if (h->exit->reason==HV_EXIT_REASON_VTIMER_ACTIVATED &&
+            (e=hv_vcpu_set_vtimer_mask(h->cpu,true))) return (int)e;
     }
-    return -2;
 }
 
 

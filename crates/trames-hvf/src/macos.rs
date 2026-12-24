@@ -487,13 +487,12 @@ impl Executor {
                 }
                 let allocation_error = std::cell::Cell::new(None);
                 if access != Access::Execute
-                    && memory.mm().hardware_ranges_enabled()
                     && self.machine.native_ranges_enabled()
                 {
                     // SAFETY: hardware-only TaskMemory admission, retained canonical
                     // RAM, mapping read gate and the original 2MiB shard guard.
                     let range = unsafe {
-                        memory.export_hardware_range(va, || {
+                        memory.export_fault_block(va, access, || {
                             self.machine.allocate_range().map_err(|error| {
                                 allocation_error.set(Some(error));
                                 MemoryError::BackingIo(5)

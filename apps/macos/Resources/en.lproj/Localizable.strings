@@ -232,6 +232,9 @@
 "Restore a backup" = "Restore a backup";
 "Choose a file or directory…" = "Choose a file or directory…";
 "Choose…" = "Choose…";
+"Adapter package (optional)" = "Adapter package (optional)";
+"Built-in download (GitHub Release)" = "Built-in download (GitHub Release)";
+"Leave empty to download the built-in Android 13 adapter package and official Waydroid images automatically, or choose a local package." = "Leave empty to download the built-in Android 13 adapter package and official Waydroid images automatically, or choose a local package.";
 "Select the Android adapter package. Official Waydroid images are downloaded separately." = "Select the Android adapter package. Official Waydroid images are downloaded separately.";
 "Choose an ARM64 rootfs, TOML profile or Trames backup." = "Choose an ARM64 rootfs, TOML profile or Trames backup.";
 "Allow clipboard access on this Mac" = "Allow clipboard access on this Mac";

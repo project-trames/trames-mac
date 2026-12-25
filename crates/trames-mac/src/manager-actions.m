@@ -66,9 +66,10 @@ static void showTextSheet(NSWindow *window,NSString *title,NSString *subtitle,NS
         TMRow(@"Source",@"",self.sourceKind),
         nil];
     if([@[@"custom",@"android",@"profile",@"backup"] containsObject:self.kind]){
+        self.source.placeholderString=[self.kind isEqual:@"android"]?T(@"Built-in download (GitHub Release)"):T(@"Choose a file or directory…");
         NSStackView *picker=TMStack(@[self.source,TMButtonMake(@"Choose…",self,@selector(choose:),nil)],NO);picker.spacing=8;
-        NSString *help=[self.kind isEqual:@"android"]?@"Select the Android adapter package. Official Waydroid images are downloaded separately.":@"Choose an ARM64 rootfs, TOML profile or Trames backup.";
-        [mainRows addObject:TMRow(@"File or folder",help,picker)];
+        NSString *help=[self.kind isEqual:@"android"]?@"Leave empty to download the built-in Android 13 adapter package and official Waydroid images automatically, or choose a local package.":@"Choose an ARM64 rootfs, TOML profile or Trames backup.";
+        [mainRows addObject:TMRow([self.kind isEqual:@"android"]?@"Adapter package (optional)":@"File or folder",help,picker)];
     }
     if([self.kind isEqual:@"debian"]){
         [mainRows addObject:TMRow(@"Boot mode",@"",self.boot)];
@@ -102,7 +103,7 @@ static void showTextSheet(NSWindow *window,NSString *title,NSString *subtitle,NS
     if(!n.length||n.length>40||[n rangeOfCharacterFromSet:allowed.invertedSet].location!=NSNotFound){
         self.errorLabel.stringValue=T(@"Use letters, numbers, '-' or '_' (1–40 characters).");self.errorLabel.hidden=NO;[self render];NSBeep();return;
     }
-    if([@[@"custom",@"android",@"profile",@"backup"] containsObject:self.kind]&&!self.source.stringValue.length){
+    if([@[@"custom",@"profile",@"backup"] containsObject:self.kind]&&!self.source.stringValue.length){
         self.errorLabel.stringValue=T(@"Choose a source file or directory first.");self.errorLabel.hidden=NO;[self render];NSBeep();return;
     }
     NSMutableArray *args=[NSMutableArray arrayWithArray:@[@"env",@"create",n]];
@@ -111,7 +112,7 @@ static void showTextSheet(NSWindow *window,NSString *title,NSString *subtitle,NS
     else {
         if([self.kind isEqual:@"custom"])[args addObjectsFromArray:@[@"--rootfs",self.source.stringValue]];
         else [args addObjectsFromArray:@[@"--distro",self.kind]];
-        if([self.kind isEqual:@"android"])[args addObjectsFromArray:@[@"--rootfs",self.source.stringValue]];
+        if([self.kind isEqual:@"android"] && self.source.stringValue.length)[args addObjectsFromArray:@[@"--rootfs",self.source.stringValue]];
         if(![self.kind isEqual:@"android"])[args addObjectsFromArray:@[@"--init",[self.kind isEqual:@"debian"]?self.boot.titleOfSelectedItem:@"shell"]];
         [args addObjectsFromArray:@[@"--cpus",TMString(TMResourceValue(self.cpus)),@"--memory",TMString(TMResourceValue(self.memory))]];
         if([self.kind isEqual:@"debian"])[args addObjectsFromArray:@[@"--packages",@[@"standard",@"development",@"minimal"][self.packages.indexOfSelectedItem]]];

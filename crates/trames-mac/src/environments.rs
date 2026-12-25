@@ -612,6 +612,60 @@ fn publish_environment(r: &Path, name: &str, stage: &Path, dir: &Path) -> Result
     }
     publish(stage, dir)
 }
+const ANDROID_ADAPTERS_FILENAME: &str = "Trames-Android-13-arm64-adapters.tar.gz";
+const ANDROID_ADAPTERS_URL: &str = "https://github.com/project-trames/trames-runtime/releases/download/android-adapters-v1/Trames-Android-13-arm64-adapters.tar.gz";
+const ANDROID_ADAPTERS_SHA256: &str =
+    "72de89f0651cd1adae03d26e2eb5a2aa9aec24a454a44fd1a70c5b6b5233b1e3";
+
+fn android_adapters(r: &Path) -> Result<PathBuf> {
+    let cache = std::env::var_os("TRAMES_ANDROID_IMAGE_CACHE")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| r.join("cache/android"));
+    private_dir(&cache)?;
+    let path = cache.join(ANDROID_ADAPTERS_FILENAME);
+    if path.is_file() && digest(&path)? == ANDROID_ADAPTERS_SHA256 {
+        return Ok(path);
+    }
+    eprintln!("Downloading Android 13 adapter package…");
+    let temp = cache.join(format!(
+        "{}.{}.part",
+        ANDROID_ADAPTERS_FILENAME,
+        std::process::id()
+    ));
+    let result = (|| -> Result<PathBuf> {
+        let status = Command::new("/usr/bin/curl")
+            .args([
+                "--fail",
+                "--location",
+                "--proto",
+                "=https",
+                "--proto-redir",
+                "=https",
+                "--retry",
+                "2",
+                "--connect-timeout",
+                "20",
+                "--max-time",
+                "300",
+                "--max-filesize",
+                "4194304",
+                "--output",
+            ])
+            .arg(&temp)
+            .arg(ANDROID_ADAPTERS_URL)
+            .status()?;
+        if !status.success() || digest(&temp)? != ANDROID_ADAPTERS_SHA256 {
+            return Err("Android adapter package download failed SHA-256 verification".into());
+        }
+        File::open(&temp)?.sync_all()?;
+        fs::rename(&temp, &path)?;
+        Ok(path)
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&temp);
+    }
+    result
+}
 /// Cold optional-image download; execution workers never use this path.
 fn android_images(r: &Path, archive: &Path) -> Result<Option<PathBuf>> {
     let Some(plan) = trames_distro::android_package::plan(archive)? else {
@@ -701,19 +755,13 @@ fn create(r: &Path, n: &str, mut c: Config, options: Create<'_>) -> Result<()> {
     if expected.is_some() && custom.is_none() {
         return Err("--sha256 requires --rootfs".into());
     }
-    if custom.is_some() {
+    if custom.is_some() || c.environment.kind == trames_distro::boot::Target::Android {
         c.image.distribution = if c.environment.kind == trames_distro::boot::Target::Android {
             "android"
         } else {
             "custom"
         }
         .into();
-    }
-    if c.environment.kind == trames_distro::boot::Target::Android && custom.is_none() {
-        return Err(
-            "Android is an optional download; supply --target android --rootfs PACKAGE.tar.gz"
-                .into(),
-        );
     }
     validate(&c)?;
     use super::packages::Profile;
@@ -725,7 +773,14 @@ fn create(r: &Path, n: &str, mut c: Config, options: Create<'_>) -> Result<()> {
     if c.image.distribution != "debian" && packages != Profile::Minimal {
         return Err("package presets require the built-in Debian image; custom rootfs and Alpine preserve their own package setup".into());
     }
-    let source = if custom.is_none() {
+    let downloaded_android =
+        if c.environment.kind == trames_distro::boot::Target::Android && custom.is_none() {
+            Some(android_adapters(r)?)
+        } else {
+            None
+        };
+    let custom_path = custom.map(PathBuf::from).or(downloaded_android);
+    let source = if custom_path.is_none() {
         Some(source(r, &c.image.distribution, archive)?)
     } else {
         None
@@ -733,7 +788,9 @@ fn create(r: &Path, n: &str, mut c: Config, options: Create<'_>) -> Result<()> {
     let android_images = if c.environment.kind == trames_distro::boot::Target::Android {
         android_images(
             r,
-            Path::new(custom.ok_or("Android adapter/rootfs archive required")?),
+            custom_path
+                .as_deref()
+                .ok_or("Android adapter/rootfs archive required")?,
         )?
     } else {
         None
@@ -742,16 +799,11 @@ fn create(r: &Path, n: &str, mut c: Config, options: Create<'_>) -> Result<()> {
     let stage = staging(r, n)?;
     let mut vfs = Vfs::open_disk(stage.0.join("store"), DiskOptions::default())?;
     c.image.sha256 = vfs.populate_staged(|vfs| -> Result<String> {
-        if let Some(custom) = custom {
+        if let Some(custom_path) = custom_path.as_deref() {
             if let Some(images) = &android_images {
-                return trames_distro::android_package::install(
-                    Path::new(custom),
-                    images,
-                    vfs,
-                    expected,
-                );
+                return trames_distro::android_package::install(custom_path, images, vfs, expected);
             }
-            return super::rootfs::install(Path::new(custom), vfs, expected);
+            return super::rootfs::install(custom_path, vfs, expected);
         }
         let mut input = File::open(source.as_ref().unwrap())?;
         match c.image.distribution.as_str() {
@@ -1027,7 +1079,7 @@ fn terminal(r: &Path, n: &str, args: &[String]) -> Result<()> {
     let exe = std::env::current_exe()?;
     let exe = fs::canonicalize(&exe).unwrap_or(exe);
     let text = format!(
-        "#!/bin/sh\nexport TRAMES_HOME={}\nexec {} -e {} {}\n",
+        "#!/bin/sh\nexport TRAMES_HOME={}\n/usr/bin/open -b com.apple.Terminal >/dev/null 2>&1 &\nexec {} -e {} {}\n",
         shell_quote(&r.to_string_lossy()),
         shell_quote(&exe.to_string_lossy()),
         shell_quote(n),
@@ -1038,9 +1090,12 @@ fn terminal(r: &Path, n: &str, args: &[String]) -> Result<()> {
     atomic_write(&path, text.as_bytes())?;
     use std::os::unix::fs::PermissionsExt;
     fs::set_permissions(&path, fs::Permissions::from_mode(0o700))?;
+    // Open in background first so Terminal.app does not open a blank default
+    // window alongside the launcher when zero Terminal windows are open. The
+    // launcher itself activates Terminal once its window exists.
     if !Command::new("/usr/bin/open")
-        .args(["-a", "Terminal"])
-        .arg(path)
+        .args(["-g", "-a", "Terminal"])
+        .arg(&path)
         .status()?
         .success()
     {

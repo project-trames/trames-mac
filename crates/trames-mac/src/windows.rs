@@ -10,7 +10,7 @@ use std::{
 };
 use trames_shared::{IoSignal, IoSubscription, IoWake};
 use trames_wayland::{
-    HostClipboard, ImageBuffer, InputEvent, Server, TextEdit, WindowMode, WindowSnapshot,
+    HostClipboard, ImageBuffer, InputEvent, Server, TextEdit, WindowSnapshot, WindowState,
 };
 #[repr(C)]
 struct Image {
@@ -43,6 +43,7 @@ struct Window {
     min_height: u32,
     max_width: u32,
     max_height: u32,
+    request: u64,
     mode: u32,
     embedded_display: u32,
     title: *const c_char,
@@ -192,7 +193,10 @@ impl Bridge {
         drop(cond.wait_while(done, |d| !*d).unwrap());
     }
     pub fn attach(&self, server: Server, clipboard_enabled: bool) {
-        if let Err(error) = server.server_side_decorations(true) {
+        if let Err(error) = server
+            .server_side_decorations(true)
+            .and_then(|_| server.manage_windows())
+        {
             self.fail(error);
             return;
         }
@@ -332,6 +336,11 @@ impl Bridge {
                 );
             }
             let title = CString::new(window.title.replace('\0', " ")).map_err(|e| e.to_string())?;
+            let state = snapshot
+                .window_states
+                .get(&window.id)
+                .copied()
+                .unwrap_or_default();
             let info = Window {
                 id: window.id,
                 revision: window.revision,
@@ -343,11 +352,13 @@ impl Bridge {
                 min_height: window.min_size.1,
                 max_width: window.max_size.0,
                 max_height: window.max_size.1,
-                mode: match window.mode {
-                    WindowMode::Floating => 0,
-                    WindowMode::Minimized => 1,
-                    WindowMode::Maximized => 2,
-                },
+                request: snapshot
+                    .window_requests
+                    .get(&window.id)
+                    .map_or(0, |r| r.serial),
+                mode: u32::from(state.minimized)
+                    | (u32::from(state.maximized) << 1)
+                    | (u32::from(state.fullscreen) << 2),
                 embedded_display: u32::from(self.embedded_display),
                 title: title.as_ptr(),
             };
@@ -499,13 +510,18 @@ extern "C" fn event(
             13 => server.popup_bounds(window, x as i32, y as i32, a, b),
             6 => server.resize(window, a.clamp(1, 4096), b.clamp(1, 4096)),
             7 => server.close(window),
-            8 => server.set_mode(
+            // Carry the two exact 32-bit halves in the unused coordinate fields.
+            8 => server.configure_window(
                 window,
-                match a {
-                    1 => WindowMode::Minimized,
-                    2 => WindowMode::Maximized,
-                    _ => WindowMode::Floating,
+                a,
+                b,
+                WindowState {
+                    minimized: c & 1 != 0,
+                    maximized: c & 2 != 0,
+                    fullscreen: c & 4 != 0,
+                    resizing: false,
                 },
+                (x as u64) << 32 | y as u64,
             ),
             _ => Ok(()),
         }
@@ -643,7 +659,7 @@ mod tests {
             app_id: String::new(),
             width: 1,
             height: 1,
-            mode: WindowMode::Floating,
+            mode: trames_wayland::WindowMode::Floating,
             interaction: None,
             parent: None,
             min_size: (0, 0),

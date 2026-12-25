@@ -10,9 +10,9 @@
 #include <stdatomic.h>
 #include <stdint.h>
 struct image { uint32_t kind,root; void *address; size_t length; uint32_t offset,width,height,stride,alpha; int32_t x,y,scale; uint32_t transform,display_width,display_height; float source[4]; };
-struct window_info { uint64_t id,revision; uint32_t interaction_serial,interaction_edges; uint32_t width,height,min_width,min_height,max_width,max_height,mode,embedded_display; const char *title; };
+struct window_info { uint64_t id,revision; uint32_t interaction_serial,interaction_edges; uint32_t width,height,min_width,min_height,max_width,max_height; uint64_t request; uint32_t mode,embedded_display; const char *title; };
 _Static_assert(sizeof(struct image)==88,"Rust image layout");
-_Static_assert(sizeof(struct window_info)==64,"Rust window layout");
+_Static_assert(sizeof(struct window_info)==72,"Rust window layout");
 struct uniform { vector_float2 origin,size,viewport; uint32_t offset,stride,width,height,alpha,transform; vector_float4 source; };
 extern void trames_ui_frame_release(void *, uint32_t, uint32_t);
 typedef void (*refresh_fn)(const void *);
@@ -75,7 +75,10 @@ static void supersede_frames(NSMutableArray<TramesFrame *> *frames) {
 @property TramesTextState *textState;
 @property NSMutableDictionary<NSNumber *,NSWindow *> *overlays;
 @property NSMutableArray<TramesFrame *> *frames;
-@property uint64_t identifier,lastRevision;
+@property uint64_t identifier,lastRevision,request;
+@property BOOL transitioning,wantsFullscreen;
+- (void)applyMode;
+- (void)confirmMode;
 @property uint32_t clientW,clientH,hostW,hostH,resizeW,resizeH,mode,outputScale;
 @property BOOL seen,dirty,updating,closing,pendingResize,buttonDown,embeddedDisplay;
 @property NSTimer *resizeTimer;
@@ -208,13 +211,14 @@ static const uint16_t keys[128]={
     uint32_t w=(uint32_t)llround(size.width),h=(uint32_t)llround(size.height);
     if(w==self.hostW && h==self.hostH)return;
     self.dirty=YES;self.hostW=w;self.hostH=h;
-    if(!self.updating)[self syncSize];
+    if(!self.updating && !self.transitioning)[self syncSize];
     wake(self.ui.source);
 }
 // AppKit can constrain or zoom a window while we apply a guest snapshot.
 // Publish its resulting logical content size after that update as well; those
 // delegate callbacks are deliberately suppressed while updating is true.
 - (void)syncSize {
+    if(self.transitioning)return;
     [self syncScale];[self syncPopupBounds];
     NSSize size=self.canvas.bounds.size;
     uint32_t w=(uint32_t)llround(size.width),h=(uint32_t)llround(size.height);
@@ -271,10 +275,56 @@ static const uint16_t keys[128]={
     return NO;
 }
 - (void)windowDidChangeOcclusionState:(NSNotification *)notification{(void)notification;self.dirty=YES;if(![self isVisible])[self cancel];wake(self.ui.source);}
-- (void)windowDidMiniaturize:(NSNotification *)notification{(void)notification;[self cancel];if(!self.updating){self.mode=1;[self emit:8 x:0 y:0 a:1 b:0 c:0];}}
-- (void)windowDidDeminiaturize:(NSNotification *)notification{(void)notification;self.dirty=YES;if(!self.updating){self.mode=0;[self emit:8 x:0 y:0 a:0 b:0 c:0];}wake(self.ui.source);}
+// AppKit switches Spaces asynchronously. Coalesce reversals until it finishes.
+- (void)confirmMode {
+    if(self.closing || self.transitioning)return;
+    NSSize size=self.canvas.bounds.size;
+    self.resizeW=self.hostW=(uint32_t)llround(size.width);
+    self.resizeH=self.hostH=(uint32_t)llround(size.height);
+    self.pendingResize=self.hostW!=self.clientW || self.hostH!=self.clientH;
+    [self emit:8 x:(uint32_t)(self.request>>32) y:(uint32_t)self.request
+        a:self.hostW b:self.hostH c:self.mode];
+    self.dirty=YES;
+    wake(self.ui.source);
+}
+- (void)applyMode {
+    if(self.transitioning || self.closing)return;
+    if(self.window.miniaturized && !(self.mode&1))[self.window deminiaturize:nil];
+    if(self.wantsFullscreen!=((self.window.styleMask&NSWindowStyleMaskFullScreen)!=0)){
+        self.transitioning=YES;
+        [self.window toggleFullScreen:nil];
+        return;
+    }
+    if(!self.wantsFullscreen && !(self.mode&1) && ((self.mode&2)!=0)!=self.window.zoomed)
+        [self.window zoom:nil];
+    if((self.mode&1) && !self.window.miniaturized)[self.window miniaturize:nil];
+    [self confirmMode];
+}
+- (void)beginFullscreen:(BOOL)enter {
+    if(!self.transitioning)self.wantsFullscreen=enter;
+    self.transitioning=YES;
+    [self.resizeTimer invalidate];self.resizeTimer=nil;
+}
+- (void)finishFullscreen:(BOOL)entered failed:(BOOL)failed {
+    if(self.closing)return;
+    self.transitioning=NO;
+    if(failed)self.wantsFullscreen=entered;
+    self.mode=(self.mode&~4u)|(self.wantsFullscreen?4u:0u);
+    self.updating=YES;
+    [self applyMode];
+    self.updating=NO;
+    [self syncSize];
+}
+- (void)windowWillEnterFullScreen:(NSNotification *)n{[self beginFullscreen:YES];}
+- (void)windowWillExitFullScreen:(NSNotification *)n{[self beginFullscreen:NO];}
+- (void)windowDidEnterFullScreen:(NSNotification *)n{[self finishFullscreen:YES failed:NO];}
+- (void)windowDidExitFullScreen:(NSNotification *)n{[self finishFullscreen:NO failed:NO];}
+- (void)windowDidFailToEnterFullScreen:(NSWindow *)w{[self finishFullscreen:NO failed:YES];}
+- (void)windowDidFailToExitFullScreen:(NSWindow *)w{[self finishFullscreen:YES failed:YES];}
+- (void)windowDidMiniaturize:(NSNotification *)n{[self cancel];if(!self.updating){self.mode|=1;[self confirmMode];}}
+- (void)windowDidDeminiaturize:(NSNotification *)n{self.dirty=YES;if(!self.updating){self.mode&=~1u;[self confirmMode];}wake(self.ui.source);}
 - (BOOL)windowShouldZoom:(NSWindow *)window toFrame:(NSRect)frame {
-    (void)frame;if(!self.updating){self.mode=window.zoomed?0:2;[self emit:8 x:0 y:0 a:self.mode b:0 c:0];}return YES;
+    if(!self.updating && !self.transitioning){self.mode=window.zoomed?0:2;[self confirmMode];}return YES;
 }
 - (void)windowDidExpose:(NSNotification *)notification{(void)notification;self.dirty=YES;wake(self.ui.source);}
 - (void)drag {
@@ -451,7 +501,7 @@ int trames_ui_window(void *pointer,const struct window_info *info,const struct i
             family.overlays=[NSMutableDictionary new];family.frames=[NSMutableArray new];family.updating=YES;
             family.hostW=info->width;family.hostH=info->height;
             family.window=[[NSWindow alloc]initWithContentRect:NSMakeRect(0,0,info->width,info->height) styleMask:NSWindowStyleMaskTitled|NSWindowStyleMaskClosable|NSWindowStyleMaskMiniaturizable|NSWindowStyleMaskResizable backing:NSBackingStoreBuffered defer:NO];
-            family.window.releasedWhenClosed=NO;family.window.delegate=family;family.window.acceptsMouseMovedEvents=YES;family.window.contentResizeIncrements=NSMakeSize(1,1);
+            family.window.collectionBehavior=NSWindowCollectionBehaviorFullScreenPrimary;family.window.releasedWhenClosed=NO;family.window.delegate=family;family.window.acceptsMouseMovedEvents=YES;family.window.contentResizeIncrements=NSMakeSize(1,1);
             family.canvas=canvas(family,NSMakeRect(0,0,info->width,info->height),NSZeroPoint);family.window.contentView=family.canvas;
             [family.window center];NSRect frame=family.window.frame;frame.origin.x+=24*ui.windows.count;frame.origin.y-=24*ui.windows.count;[family.window setFrame:frame display:NO];
             ui.windows[key]=family;family.updating=NO;
@@ -466,20 +516,19 @@ int trames_ui_window(void *pointer,const struct window_info *info,const struct i
         if(!NSEqualSizes(family.window.contentMinSize,minimum))family.window.contentMinSize=minimum;
         if(!NSEqualSizes(family.window.contentMaxSize,maximum))family.window.contentMaxSize=maximum;
         if(family.pendingResize && family.hostW==info->width && family.hostH==info->height)family.pendingResize=NO;
-        if(!family.pendingResize && !family.resizeTimer && family.clientW && (family.clientW!=info->width||family.clientH!=info->height)){
+        if(!family.transitioning && !family.wantsFullscreen && !family.pendingResize && !family.resizeTimer && family.clientW && (family.clientW!=info->width||family.clientH!=info->height)){
             family.hostW=info->width;family.hostH=info->height;[family.window setContentSize:NSMakeSize(info->width,info->height)];family.dirty=YES;
         }
         family.clientW=info->width;family.clientH=info->height;
-        if(family.mode!=info->mode){
-            family.mode=info->mode;family.dirty=YES;
-            if(info->mode==1)[family.window miniaturize:nil];else{
-                if(family.window.miniaturized)[family.window deminiaturize:nil];
-                if((info->mode==2)!=family.window.zoomed)[family.window zoom:nil];
-            }
+        if(family.request!=info->request){
+            family.request=info->request;
+            family.mode=info->mode;
+            family.wantsFullscreen=(info->mode&4)!=0;
+            [family applyMode];
         }
         family.updating=NO;[family syncSize];
         if(info->interaction_serial && info->interaction_serial!=family.interactionSerial){family.interactionSerial=info->interaction_serial;if(family.buttonDown){family.dragEdges=info->interaction_edges?info->interaction_edges:16;[family drag];}}
-        if(info->mode==1 || ![family isVisible]){
+        if((family.mode&1) || ![family isVisible]){
             if(getenv("TRAMES_MAC_WINDOW_TRACE"))fprintf(stderr,"trames mac skip hidden: id=%llu mode=%u visible=%d occlusion=%llu native=%ux%u guest=%ux%u\n",info->id,info->mode,family.window.visible,(unsigned long long)family.window.occlusionState,family.hostW,family.hostH,info->width,info->height);
             return 0;
         }

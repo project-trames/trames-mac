@@ -53,6 +53,43 @@ static void check_resize(TramesUI *ui){
     family.embeddedDisplay=NO;[family.window setContentSize:NSMakeSize(300,400)];[family syncSize];assert(stats.count==3);
     [family dispose];[ui.windows removeObjectForKey:@9];ui.context=NULL;ui.event=NULL;
 }
+// Opt in on a desktop session. This actually enters an AppKit Space.
+static void wait_mode(TramesFamily *family, BOOL fullscreen) {
+    NSDate *deadline=[NSDate dateWithTimeIntervalSinceNow:7];
+    do {
+        NSEvent *e=[NSApp nextEventMatchingMask:NSEventMaskAny untilDate:[NSDate dateWithTimeIntervalSinceNow:0.02]
+                                         inMode:NSDefaultRunLoopMode dequeue:YES];
+        if(e)[NSApp sendEvent:e];
+        if(!family.transitioning && ((family.window.styleMask&NSWindowStyleMaskFullScreen)!=0)==fullscreen)return;
+    } while(deadline.timeIntervalSinceNow>0);
+    assert(0 && "native fullscreen did not converge");
+}
+static void check_fullscreen(TramesUI *ui) {
+    [NSApp finishLaunching];
+    struct window_info info={.id=42,.revision=1,.width=480,.height=320,.title="Trames fullscreen test"};
+    void *owner=(__bridge void *)ui;
+    assert(trames_ui_window(owner,&info,NULL,0,NULL)>=0);
+    TramesFamily *f=ui.windows[@42];
+    NSRect original=f.window.frame;
+    info.request=1;info.mode=4;
+    assert(trames_ui_window(owner,&info,NULL,0,NULL)>=0);
+    wait_mode(f,YES);
+    assert(f.canvas.bounds.size.width>480);
+    info.request=2;info.mode=0;
+    assert(trames_ui_window(owner,&info,NULL,0,NULL)>=0);
+    wait_mode(f,NO);
+    assert(NSEqualRects(f.window.frame,original));
+    info.request=3;info.mode=4;
+    assert(trames_ui_window(owner,&info,NULL,0,NULL)>=0);
+    wait_mode(f,YES);
+    [f.window toggleFullScreen:nil];
+    wait_mode(f,NO);
+    assert(!(f.mode&4));
+    assert(trames_ui_window(owner,&info,NULL,0,NULL)>=0);
+    assert(!f.transitioning);
+    [f dispose];[ui.windows removeObjectForKey:@42];
+    puts("native-fullscreen-ok enter, restore, host exit, stale snapshot");
+}
 int main(int argc,char **argv){@autoreleasepool{
     assert(argc==2);NSError *error=nil;NSString *shader=[NSString stringWithContentsOfFile:@(argv[1]) encoding:NSUTF8StringEncoding error:&error];assert(shader);
     void *owner=trames_ui_create(shader.UTF8String);TramesUI *ui=(__bridge TramesUI *)owner;if(![ui startGraphics]){trames_ui_destroy(owner);puts("native-scene-skip no Metal device");return 0;}
@@ -61,6 +98,7 @@ int main(int argc,char **argv){@autoreleasepool{
     check_scene(ui,3,NSMakeSize(180,320),NSMakeSize(320,180),YES,NO);
     check_scene(ui,4,NSMakeSize(180,320),NSMakeSize(320,180),YES,YES);
     check_resize(ui);
+    if(getenv("TRAMES_TEST_FULLSCREEN"))check_fullscreen(ui);
     trames_ui_destroy(owner);
     puts("native-scene-ok root/Android clipping, Linux popups and coalesced physical display resize");return 0;
 }}

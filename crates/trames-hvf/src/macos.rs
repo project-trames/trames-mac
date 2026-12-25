@@ -486,9 +486,7 @@ impl Executor {
                     return Ok(Map::Present);
                 }
                 let allocation_error = std::cell::Cell::new(None);
-                if access != Access::Execute
-                    && self.machine.native_ranges_enabled()
-                {
+                if access != Access::Execute && self.machine.native_ranges_enabled() {
                     // SAFETY: hardware-only TaskMemory admission, retained canonical
                     // RAM, mapping read gate and the original 2MiB shard guard.
                     let range = unsafe {

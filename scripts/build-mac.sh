@@ -45,6 +45,31 @@ else:
         directory.mkdir(parents=True, exist_ok=True)
         (directory / "libtrames_vulkan_icd.so").write_bytes(data)
 ICD
+# Bundle only the driver for the matching Linux libc. Explicit SDK directories
+# are outputs of runtime/scripts/build-video-guest.sh.
+python3 - "$bundle/Contents/Resources/guest/aarch64" <<'VIDEO'
+import hashlib, json, os, pathlib, sys
+for libc in ("musl", "glibc"):
+    variable = "TRAMES_GUEST_VIDEO_" + libc.upper() + "_DIR"
+    sdk = os.environ.get(variable)
+    target = pathlib.Path(sys.argv[1]) / libc / "trames_drv_video.so"
+    default = pathlib.Path("../trames/apps/ios/Trames/GuestVideo")
+    if not sdk and (libc != "musl" or not (default / "trames_drv_video.so").is_file()):
+        target.unlink(missing_ok=True)
+        continue
+    source = pathlib.Path(sdk) if sdk else default
+    manifest = json.loads((source / "manifest.json").read_text())
+    data = (source / target.name).read_bytes()
+    needed = manifest["needed"]
+    valid_libc = ("[libc.so.6]" in needed if libc == "glibc" else
+                  "[libc.so]" in needed or "[libc.musl-aarch64.so.1]" in needed)
+    if (manifest["arch"] != "aarch64" or manifest["profile"] != 0x10007
+            or hashlib.sha256(data).hexdigest() != manifest["sha256"]
+            or not valid_libc):
+        raise SystemExit("Invalid guest VA-API driver for " + libc)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(data)
+VIDEO
 cp THIRD_PARTY_NOTICES.txt "$bundle/Contents/Resources/THIRD_PARTY_NOTICES.txt"
 cp -R completions "$bundle/Contents/Resources/"
 cp apps/macos/Resources/Trames.icns "$bundle/Contents/Resources/Trames.icns"

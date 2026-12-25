@@ -124,7 +124,7 @@ impl Deployment {
         Self {
             kernel: "hosted".into(),
             network: if config.network.mode == trames_distro::environment::NetworkMode::Host {
-                "host".into()
+                "outbound".into()
             } else {
                 "offline".into()
             },

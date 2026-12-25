@@ -396,7 +396,8 @@ static NSString *systemName(NSDictionary *row){NSDictionary *c=row[@"config"];if
     NSDictionary *r=[self selectedRow];[self.content addArrangedSubview:TMLabel([r[@"source"] isEqual:@"host"]?r[@"profile"]:T(@"The guest profile is cached at last start. Saving creates an explicit host profile."),11,YES)];
     [self.content addArrangedSubview:TMStack(@[TMButtonMake(@"View TOML",self,@selector(displayTOML:),nil),TMButtonMake(@"Open in Editor",self,@selector(externalEditor:),nil),spacer()],NO)];
     NSString *savedKernel=[TMValue(r,@"deployment.kernel") isEqual:@"guest"]?@"guest":@"hosted";
-    NSString *savedGuestNet=TMString(TMValue(r,@"deployment.network"));if(![@[@"host",@"outbound",@"offline"] containsObject:savedGuestNet])savedGuestNet=@"host";
+    NSString *defaultGuestNet=[TMValue(r,@"config.network.mode") isEqual:@"host"]?@"outbound":@"offline";
+    NSString *savedGuestNet=TMString(TMValue(r,@"deployment.network"));if(![@[@"host",@"outbound",@"offline"] containsObject:savedGuestNet])savedGuestNet=defaultGuestNet;
     id rawShares=TMValue(r,@"deployment.shares");BOOL savedShares=[rawShares isKindOfClass:NSNumber.class] && [rawShares boolValue];
     NSPopUpButton *kernelMode=[[NSPopUpButton alloc]initWithFrame:NSZeroRect pullsDown:NO];kernelMode.identifier=@"deployment.kernel";
     for(NSArray *item in @[@[@"hosted",@"Hosted"],@[@"guest",@"Guest"]]){[kernelMode addItemWithTitle:T(item[1])];kernelMode.lastItem.representedObject=item[0];if([savedKernel isEqual:item[0]])[kernelMode selectItem:kernelMode.lastItem];}
@@ -404,7 +405,7 @@ static NSString *systemName(NSDictionary *row){NSDictionary *c=row[@"config"];if
     NSMutableArray *kernelRows=[NSMutableArray arrayWithObject:TMRow(@"Kernel mode",@"Choose Hosted or HVF Guest kernel for Start and Restart.",kernelMode)];
     if([savedKernel isEqual:@"guest"]){
         NSPopUpButton *guestNet=[[NSPopUpButton alloc]initWithFrame:NSZeroRect pullsDown:NO];guestNet.identifier=@"deployment.network";
-        for(NSArray *item in @[@[@"host",@"Host"],@[@"outbound",@"Outbound"],@[@"offline",@"Offline"]]){[guestNet addItemWithTitle:T(item[1])];guestNet.lastItem.representedObject=item[0];if([savedGuestNet isEqual:item[0]])[guestNet selectItem:guestNet.lastItem];}
+        for(NSArray *item in @[@[@"outbound",@"Outbound"],@[@"host",@"Host"],@[@"offline",@"Offline"]]){[guestNet addItemWithTitle:T(item[1])];guestNet.lastItem.representedObject=item[0];if([savedGuestNet isEqual:item[0]])[guestNet selectItem:guestNet.lastItem];}
         guestNet.target=self;guestNet.action=@selector(kernelChanged:);guestNet.enabled=![self hasWork:self.selectedKey];[guestNet.widthAnchor constraintEqualToConstant:190].active=YES;
         [kernelRows addObject:TMRow(@"Guest network",@"Guest automatically sizes CPU and memory from environment settings.",guestNet)];
         NSButton *guestShares=[NSButton checkboxWithTitle:@"" target:self action:@selector(kernelChanged:)];guestShares.identifier=@"deployment.shares";guestShares.state=savedShares?NSControlStateValueOn:NSControlStateValueOff;guestShares.enabled=![self hasWork:self.selectedKey];

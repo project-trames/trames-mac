@@ -163,7 +163,7 @@ static void showTextSheet(NSWindow *window,NSString *title,NSString *subtitle,NS
     (void)sender;NSDictionary *r=[self selectedRow];NSString *n=r[@"name"],*key=self.selectedKey;if(!n||![r[@"config"] isKindOfClass:NSDictionary.class])return;
     NSAlert *a=dialog(@"Start with Guest Kernel",@"Starts this environment on the resident HVF Guest kernel. Leave CPU and memory empty to follow environment settings automatically.");
     NSPopUpButton *net=[[NSPopUpButton alloc]initWithFrame:NSZeroRect pullsDown:NO];
-    for(NSArray *item in @[@[@"--host",@"Host"],@[@"--outbound",@"Outbound"],@[@"--offline",@"Offline"]]){[net addItemWithTitle:T(item[1])];net.lastItem.representedObject=item[0];}
+    for(NSArray *item in @[@[@"--outbound",@"Outbound"],@[@"--host",@"Host"],@[@"--offline",@"Offline"]]){[net addItemWithTitle:T(item[1])];net.lastItem.representedObject=item[0];}
     NSTextField *cpus=input(@"",T(@"Automatic"));NSTextField *mem=input(@"",T(@"Automatic"));
     NSButton *shares=[NSButton checkboxWithTitle:T(@"Allow shared host folders") target:nil action:nil];
     a.accessoryView=accessory(@[TMRow(@"Guest network",@"",net),TMRow(@"CPU cores",@"",cpus),TMRow(@"Memory (MiB)",@"",mem),shares],460);
@@ -264,7 +264,8 @@ static void showTextSheet(NSWindow *window,NSString *title,NSString *subtitle,NS
     NSDictionary *row=[self selectedRow];if(!row)return;
     NSString *key=self.selectedKey,*base=row[@"revision"];
     NSString *kernel=[TMValue(row,@"deployment.kernel") isEqual:@"guest"]?@"guest":@"hosted";
-    NSString *net=TMString(TMValue(row,@"deployment.network"));if(![@[@"host",@"outbound",@"offline"] containsObject:net])net=@"host";
+    NSString *defaultNet=[TMValue(row,@"config.network.mode") isEqual:@"host"]?@"outbound":@"offline";
+    NSString *net=TMString(TMValue(row,@"deployment.network"));if(![@[@"host",@"outbound",@"offline"] containsObject:net])net=defaultNet;
     id rawShares=TMValue(row,@"deployment.shares");BOOL shares=[rawShares isKindOfClass:NSNumber.class] && [rawShares boolValue];
     if([sender.identifier isEqual:@"deployment.kernel"])kernel=((NSPopUpButton *)sender).selectedItem.representedObject;
     else if([sender.identifier isEqual:@"deployment.network"])net=((NSPopUpButton *)sender).selectedItem.representedObject;

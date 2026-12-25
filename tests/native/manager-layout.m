@@ -75,7 +75,7 @@ static void runTests(void) {@autoreleasepool {
     NSCAssert(m.status.stringValue.length==0,@"unwanted closing-manager footer");
     NSPopUpButton *kernelMode=identified(m.content,@"deployment.kernel");NSCAssert([kernelMode isKindOfClass:NSPopUpButton.class],@"missing startup kernel selector");
     [kernelMode selectItemAtIndex:1];[NSApp sendAction:kernelMode.action to:kernelMode.target from:kernelMode];
-    NSCAssert(([m.lastArguments isEqual:@[@"_manager",@"kernel",@"fixture",@"guest",@"host",@"off",@"base"]]),@"kernel selector did not persist guest choice: %@",m.lastArguments);
+    NSCAssert(([m.lastArguments isEqual:@[@"_manager",@"kernel",@"fixture",@"guest",@"offline",@"off",@"base"]]),@"kernel selector did not persist guest choice: %@",m.lastArguments);
     for(NSString *path in @[@"display.windows",@"components.audio",@"components.audio_input"]){NSButton *b=identified(m.content,path);for(NSNumber *state in @[@YES,@NO]){b.state=[state boolValue]?NSControlStateValueOn:NSControlStateValueOff;[m fieldChanged:b];booleanValue([m draft][path],[state boolValue]);}}
     for(NSString *path in @[@"components.vulkan",@"components.vaapi"]){NSPopUpButton *p=identified(m.content,path);[p selectItemAtIndex:1];[m fieldChanged:p];booleanValue([m draft][path],NO);}
     NSComboBox *cpus=identified(m.content,@"resources.cpus");NSCAssert([cpus isKindOfClass:NSComboBox.class] && cpus.numberOfItems>1,@"missing CPU presets");[cpus selectItemAtIndex:2];[m comboBoxSelectionDidChange:[NSNotification notificationWithName:NSComboBoxSelectionDidChangeNotification object:cpus]];NSCAssert([[m draft][@"resources.cpus"] isEqual:@2],@"CPU preset lost its numeric value");

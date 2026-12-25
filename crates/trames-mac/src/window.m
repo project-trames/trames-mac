@@ -385,6 +385,19 @@ static void source_perform(void *info){[(__bridge TramesUI *)info tick];}
     self.focus=0;[self.pressed removeAllIndexes];if(self.event)self.event(self.context,0,1,0,0,0,0,0);
 }
 - (void)quit:(id)sender{(void)sender;if(self.event)self.event(self.context,0,9,0,0,0,0,0);}
+- (BOOL)applicationShouldHandleReopen:(NSApplication *)sender hasVisibleWindows:(BOOL)flag{
+    (void)sender;
+    if(!flag){
+        NSString *exe=NSProcessInfo.processInfo.arguments.firstObject;
+        if(exe.length){
+            NSTask *task=[NSTask new];task.executableURL=[NSURL fileURLWithPath:exe];task.arguments=@[@"gui"];
+            task.standardInput=[NSFileHandle fileHandleWithNullDevice];task.standardOutput=[NSFileHandle fileHandleWithNullDevice];task.standardError=[NSFileHandle fileHandleWithNullDevice];
+            [task launchAndReturnError:nil];
+        }
+        return NO;
+    }
+    return YES;
+}
 - (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication *)sender{(void)sender;[self quit:nil];return NSTerminateCancel;}
 - (BOOL)applicationShouldTerminateAfterLastWindowClosed:(NSApplication *)sender{(void)sender;return NO;}
 - (void)dealloc{if(_lifecycleObserved)[NSWorkspace.sharedWorkspace.notificationCenter removeObserver:self];if(_source){CFRunLoopSourceInvalidate(_source);CFRelease(_source);}}

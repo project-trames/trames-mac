@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #import "manager-ui.h"
 #import "appearance.h"
+#include <errno.h>
 #include <fcntl.h>
+#include <sys/file.h>
 #include <unistd.h>
 
 @implementation TMJob
@@ -151,16 +153,23 @@ static NSString *systemName(NSDictionary *row){NSDictionary *c=row[@"config"];if
 - (BOOL)applicationShouldTerminateAfterLastWindowClosed:(NSApplication *)app{(void)app;return YES;}
 - (void)applicationDidBecomeActive:(NSNotification *)note{(void)note;if(self.window && !NSApp.modalWindow){[self.sessions removeObjectForKey:self.selectedKey?:@""];[self refresh:nil];}}
 - (void)openSettings:(id)sender{(void)sender;self.page=@"settings";[self render];}
+- (void)activateFromNotification:(NSNotification *)note{(void)note;if(self.window){[self.window makeKeyAndOrderFront:nil];[NSApp activate];}}
 - (void)applicationDidFinishLaunching:(NSNotification *)note {
     (void)note;
+    self.lockFd=-1;
     NSString *bundleId=NSBundle.mainBundle.bundleIdentifier;
     if(bundleId.length){
-        pid_t selfPid=getpid();
-        NSString *selfExec=NSBundle.mainBundle.executablePath;
-        for(NSRunningApplication *running in [NSRunningApplication runningApplicationsWithBundleIdentifier:bundleId]){
-            if(running.processIdentifier!=selfPid && (!selfExec.length || [running.executableURL.path isEqual:selfExec])){
-                [running activateWithOptions:0];[NSApp terminate:nil];return;
+        NSString *wakeName=[bundleId stringByAppendingString:@".manager.activate"];
+        NSString *lockPath=[NSTemporaryDirectory() stringByAppendingPathComponent:[bundleId stringByAppendingString:@".manager.lock"]];
+        int fd=open(lockPath.fileSystemRepresentation,O_CREAT|O_RDWR|O_CLOEXEC,0600);
+        if(fd>=0){
+            if(flock(fd,LOCK_EX|LOCK_NB)!=0 && errno==EWOULDBLOCK){
+                close(fd);
+                [NSDistributedNotificationCenter.defaultCenter postNotificationName:wakeName object:nil userInfo:nil deliverImmediately:YES];
+                [NSApp terminate:nil];return;
             }
+            self.lockFd=fd;
+            [NSDistributedNotificationCenter.defaultCenter addObserver:self selector:@selector(activateFromNotification:) name:wakeName object:nil];
         }
     }
     [self initializeModel];TMObserveInterfaceStyle();[NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
@@ -484,6 +493,6 @@ static NSString *systemName(NSDictionary *row){NSDictionary *c=row[@"config"];if
 - (void)removeNetwork:(TMButton *)sender{if([self confirm:@"Remove Trames network?" message:@"Attached environments must be stopped. Private environment files are preserved."])[self run:@[@"network",@"remove",sender.payload] owner:[@"network:" stringByAppendingString:sender.payload] name:sender.payload title:T(@"Removing network…") quiet:NO input:nil completion:nil];}
 - (void)autostart:(NSButton *)sender{NSDictionary *row=nil;for(NSDictionary *r in self.rows)if([[self keyForRow:r] isEqual:sender.identifier])row=r;if(row)[self run:@[@"env",sender.state==NSControlStateValueOn?@"enable":@"disable",row[@"name"]] owner:[self keyForRow:row] name:row[@"name"] title:T(@"Saving login setting…") quiet:NO input:nil completion:nil];}
 - (void)editGlobal:(id)sender{(void)sender;NSString *path=self.snapshot[@"global_path"];if([NSFileManager.defaultManager fileExistsAtPath:path])TMEditFile(path);else [self showError:T(@"Set a default environment first to create config.toml.")];}
-- (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication *)app{(void)app;for(TMJob *job in self.jobs.allValues)if(!job.quiet&&!job.complete){self.status.stringValue=T(@"A management task is still running. Wait for it to finish before closing.");return NSTerminateCancel;}for(NSDictionary *d in self.drafts.allValues)if(d.count){if(![self confirm:@"Discard unsaved drafts?" message:@"Environment configuration files have not been changed."])return NSTerminateCancel;break;}for(dispatch_source_t source in self.watches)dispatch_source_cancel(source);return NSTerminateNow;}
+- (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication *)app{(void)app;for(TMJob *job in self.jobs.allValues)if(!job.quiet&&!job.complete){self.status.stringValue=T(@"A management task is still running. Wait for it to finish before closing.");return NSTerminateCancel;}for(NSDictionary *d in self.drafts.allValues)if(d.count){if(![self confirm:@"Discard unsaved drafts?" message:@"Environment configuration files have not been changed."])return NSTerminateCancel;break;}for(dispatch_source_t source in self.watches)dispatch_source_cancel(source);[NSDistributedNotificationCenter.defaultCenter removeObserver:self];if(self.lockFd>=0){close(self.lockFd);self.lockFd=-1;}return NSTerminateNow;}
 @end
 void trames_manager_run(void){TramesManagerLoadActions();@autoreleasepool{[NSApplication sharedApplication];TramesManager *manager=[TramesManager new];NSApp.delegate=manager;[NSApp run];(void)manager;}}

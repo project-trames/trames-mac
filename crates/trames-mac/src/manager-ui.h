@@ -61,6 +61,7 @@ void TramesManagerLoadActions(void);
 @property BOOL refreshAgain;
 @property BOOL refreshing;
 @property BOOL rendering;
+@property int lockFd;
 @property id createController;
 - (void)initializeModel;
 - (void)selectEnvironment:(id)sender;

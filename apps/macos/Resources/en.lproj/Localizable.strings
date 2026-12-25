@@ -404,3 +404,14 @@
 "Host permissions follow your local defaults and can be changed in Host Interop. Shared folders can be authorized later." = "Host permissions follow your local defaults and can be changed in Host Interop. Shared folders can be authorized later.";
 "Share alias must use letters, numbers, '-' or '_'." = "Share alias must use letters, numbers, '-' or '_'.";
 "Guest path must be an absolute path starting with '/'." = "Guest path must be an absolute path starting with '/'.";
+"Startup kernel" = "Startup kernel";
+"Running kernel" = "Running kernel";
+"Applies on next start" = "Applies on next start";
+"Choose Hosted or HVF Guest kernel for Start and Restart." = "Choose Hosted or HVF Guest kernel for Start and Restart.";
+"Guest automatically sizes CPU and memory from environment settings." = "Guest automatically sizes CPU and memory from environment settings.";
+"Mount authorized Mac folders when using Guest kernel." = "Mount authorized Mac folders when using Guest kernel.";
+"Saving startup kernel…" = "Saving startup kernel…";
+"Alpine Linux" = "Alpine Linux";
+"Debian Linux" = "Debian Linux";
+"Android (Waydroid)" = "Android (Waydroid)";
+"File or folder" = "File or folder";

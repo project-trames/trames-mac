@@ -160,7 +160,12 @@ fn capabilities() -> Vec<Value> {
 fn revision(dir: &Path) -> Result<String> {
     // Configuration-only optimistic concurrency, outside all execution paths.
     let mut hash = Sha256::new();
-    for file in ["instance.toml", "env.toml", "effective.toml"] {
+    for file in [
+        "instance.toml",
+        "env.toml",
+        "effective.toml",
+        "deployment.json",
+    ] {
         hash.update(file.as_bytes());
         match fs::read(dir.join(file)) {
             Ok(bytes) => {
@@ -180,8 +185,16 @@ fn inspect(dir: &Path) -> Result<Value> {
         Ok(g) => (g, None),
         Err(e) => (model::Grant::default(), Some(e.to_string())),
     };
+    let (deployment, deployment_error) = match super::super::background::Deployment::load(dir, &c) {
+        Ok(d) => (d, None),
+        Err(e) => (
+            super::super::background::Deployment::defaults(&c),
+            Some(e.to_string()),
+        ),
+    };
     Ok(
         json!({"config":c,"toml":model::encode(&c)?,"grants":auth,"grants_error":grants_error,
+        "deployment":deployment,"deployment_error":deployment_error,
         "revision":revision(dir)?,"profile":dir.join("env.toml"),
         "source":if explicit {"host"} else {"guest"},
         "source_note":if explicit {"Explicit host profile"} else {"Guest profile, cached at last start; omitted values use defaults"}}),
@@ -337,6 +350,22 @@ pub(super) fn dispatch(args: &[String]) -> Result<u8> {
         ["permission", id, key, setting @ ("on" | "off"), base] => {
             let _guard = metadata_lock(&r)?;
             permission(&directory(&r, id)?, key, *setting == "on", base)?
+        }
+        ["kernel", id, kernel @ ("hosted" | "guest"), network @ ("host" | "outbound" | "offline"), shares @ ("on" | "off"), base] =>
+        {
+            let _guard = metadata_lock(&r)?;
+            let dir = directory(&r, id)?;
+            if revision(&dir)? != *base {
+                return Err("Configuration changed outside the manager. Reload before saving; your draft was preserved.".into());
+            }
+            let c = load(&dir)?;
+            let profile = super::super::background::Deployment {
+                kernel: (*kernel).into(),
+                network: (*network).into(),
+                shares: *shares == "on",
+            };
+            profile.save(&dir, &c)?;
+            inspect(&dir)?
         }
         [op @ ("validate" | "save"), id] => {
             let mut bytes = Vec::new();

@@ -109,8 +109,74 @@ pub fn registered(root: &Path, name: &str) -> bool {
         .join(format!("{name}.plist"))
         .is_file()
 }
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Deployment {
+    pub kernel: String,
+    pub network: String,
+    pub shares: bool,
+}
+
+const DEPLOYMENT_FILE: &str = "deployment.json";
+
+impl Deployment {
+    pub fn defaults(config: &trames_distro::environment::Manifest) -> Self {
+        Self {
+            kernel: "hosted".into(),
+            network: if config.network.mode == trames_distro::environment::NetworkMode::Host {
+                "host".into()
+            } else {
+                "offline".into()
+            },
+            shares: false,
+        }
+    }
+    pub fn load(dir: &Path, config: &trames_distro::environment::Manifest) -> Result<Self> {
+        match fs::read(dir.join(DEPLOYMENT_FILE)) {
+            Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Self::defaults(config)),
+            Err(e) => Err(e.into()),
+        }
+    }
+    pub fn options(&self) -> Result<Option<Vec<String>>> {
+        match self.kernel.as_str() {
+            "hosted" => Ok(None),
+            "guest" => {
+                let net = match self.network.as_str() {
+                    "host" => "--host",
+                    "outbound" => "--outbound",
+                    "offline" => "--offline",
+                    _ => return Err("Guest network must be host, outbound or offline".into()),
+                };
+                let mut args = vec![net.into()];
+                if self.shares {
+                    args.push("--shares".into());
+                }
+                Ok(Some(args))
+            }
+            _ => Err("kernel must be hosted or guest".into()),
+        }
+    }
+    pub fn save(&self, dir: &Path, config: &trames_distro::environment::Manifest) -> Result<()> {
+        if let Some(options) = self.options()? {
+            let available = std::thread::available_parallelism()
+                .map_or(1, usize::from)
+                .min(trames_hvf::max_parallel_cpus());
+            trames_distro::resident::Foreground::service(&options)?
+                .check_service(config, dir, available)?;
+        }
+        environments::atomic_write(
+            &dir.join(DEPLOYMENT_FILE),
+            &serde_json::to_vec_pretty(self)?,
+        )
+    }
+}
+
 pub fn start(root: &Path, name: &str) -> Result<()> {
-    start_mode(root, name, None)
+    let dir = environments::directory(root, name)?;
+    let config = environments::load(&dir)?;
+    let options = Deployment::load(&dir, &config)?.options()?;
+    start_mode(root, name, options.as_deref())
 }
 pub fn start_mode(root: &Path, name: &str, guest: Option<&[String]>) -> Result<()> {
     let identity = environments::identity(root, name)?;

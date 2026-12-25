@@ -102,6 +102,7 @@ void TramesManagerLoadActions(void);
 - (void)discardConfiguration:(id)sender;
 - (void)externalEditor:(id)sender;
 - (void)permission:(id)sender;
+- (void)kernelChanged:(id)sender;
 - (void)editPorts:(id)sender;
 - (void)removeMount:(id)sender;
 - (void)globalSetting:(id)sender;

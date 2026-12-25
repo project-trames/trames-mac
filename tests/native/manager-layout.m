@@ -37,13 +37,6 @@ static void clickable(NSButton *b,NSWindow *window) {
     NSView *hit=[window.contentView hitTest:NSMakePoint(NSMidX(r),NSMidY(r))];
     NSCAssert(hit==b || [hit isDescendantOf:b],@"button is drawn outside its actual hit area: %@ hit %@",b.title,hit);
 }
-static void mouseClick(NSButton *button,NSWindow *window) {
-    NSPoint p=[button convertPoint:NSMakePoint(NSMidX(button.bounds),NSMidY(button.bounds)) toView:nil];
-    NSTimeInterval t=NSProcessInfo.processInfo.systemUptime;
-    NSEvent *up=[NSEvent mouseEventWithType:NSEventTypeLeftMouseUp location:p modifierFlags:0 timestamp:t+0.01 windowNumber:window.windowNumber context:nil eventNumber:2 clickCount:1 pressure:0];
-    [NSApp postEvent:up atStart:YES];
-    [window sendEvent:[NSEvent mouseEventWithType:NSEventTypeLeftMouseDown location:p modifierFlags:0 timestamp:t windowNumber:window.windowNumber context:nil eventNumber:1 clickCount:1 pressure:1]];
-}
 static void snapshot(NSWindow *window,NSString *name) {
     NSString *folder=NSProcessInfo.processInfo.environment[@"TRAMES_MANAGER_UI_OUTPUT"];if(!folder)return;
     [NSFileManager.defaultManager createDirectoryAtPath:folder withIntermediateDirectories:YES attributes:nil error:nil];
@@ -80,6 +73,9 @@ static void runTests(void) {@autoreleasepool {
     // Respect the current system preference for legacy scrollers.
     for(NSScrollView *scroll in @[m.table.enclosingScrollView,m.scroll]){NSCAssert(scroll.autohidesScrollers && (scroll.scrollerStyle==NSScrollerStyleOverlay || NSScroller.preferredScrollerStyle==NSScrollerStyleLegacy),@"oversized permanent scrollbar: auto=%d style=%ld preferred=%ld",scroll.autohidesScrollers,(long)scroll.scrollerStyle,(long)NSScroller.preferredScrollerStyle);}
     NSCAssert(m.status.stringValue.length==0,@"unwanted closing-manager footer");
+    NSPopUpButton *kernelMode=identified(m.content,@"deployment.kernel");NSCAssert([kernelMode isKindOfClass:NSPopUpButton.class],@"missing startup kernel selector");
+    [kernelMode selectItemAtIndex:1];[NSApp sendAction:kernelMode.action to:kernelMode.target from:kernelMode];
+    NSCAssert(([m.lastArguments isEqual:@[@"_manager",@"kernel",@"fixture",@"guest",@"host",@"off",@"base"]]),@"kernel selector did not persist guest choice: %@",m.lastArguments);
     for(NSString *path in @[@"display.windows",@"components.audio",@"components.audio_input"]){NSButton *b=identified(m.content,path);for(NSNumber *state in @[@YES,@NO]){b.state=[state boolValue]?NSControlStateValueOn:NSControlStateValueOff;[m fieldChanged:b];booleanValue([m draft][path],[state boolValue]);}}
     for(NSString *path in @[@"components.vulkan",@"components.vaapi"]){NSPopUpButton *p=identified(m.content,path);[p selectItemAtIndex:1];[m fieldChanged:p];booleanValue([m draft][path],NO);}
     NSComboBox *cpus=identified(m.content,@"resources.cpus");NSCAssert([cpus isKindOfClass:NSComboBox.class] && cpus.numberOfItems>1,@"missing CPU presets");[cpus selectItemAtIndex:2];[m comboBoxSelectionDidChange:[NSNotification notificationWithName:NSComboBoxSelectionDidChangeNotification object:cpus]];NSCAssert([[m draft][@"resources.cpus"] isEqual:@2],@"CPU preset lost its numeric value");
@@ -110,10 +106,14 @@ static void runTests(void) {@autoreleasepool {
         NSCAssert([[m draft][@"components.audio"] isEqual:@NO],@"permission change lost an unrelated draft");
     }
 
-    for(NSNumber *width in @[@1120,@960]){[m.window setContentSize:NSMakeSize(width.doubleValue,720)];layout(m.window);[m create:nil];id controller=m.createController;NSWindow *sheet=[controller window];[sheet makeKeyWindow];layout(sheet);NSCAssert(button(sheet.contentView,@"Cancel").frame.size.width<160,@"wizard action button stretched across the panel");NSStackView *body=[controller valueForKey:@"body"];NSView *heading=body.arrangedSubviews.firstObject;NSCAssert(NSMaxY(heading.frame)>body.bounds.size.height-64,@"sheet content starts halfway down the panel");
-        NSButton *source=button(sheet.contentView,@"Debian — daily tools and optional systemd");clickable(source,sheet);if(NSApp.active && sheet.keyWindow)mouseClick(source,sheet);else{puts("SKIP: OS mouse dispatch requires an active desktop; validating native hit targets and control actions");[source performClick:nil];}layout(sheet);NSCAssert([[controller valueForKey:@"kind"] isEqual:@"debian"],@"source choice did not respond");snapshot(sheet,@"create-source");
-        NSButton *next=button(sheet.contentView,@"Continue");clickable(next,sheet);[next performClick:nil];layout(sheet);[[controller valueForKey:@"name"] setStringValue:@"layout-test"];
-        NSCAssert([[controller valueForKey:@"cpus"] isKindOfClass:NSComboBox.class] && [[controller valueForKey:@"memory"] isKindOfClass:NSComboBox.class],@"wizard has raw resource fields");snapshot(sheet,@"create-configure");next=button(sheet.contentView,@"Continue");clickable(next,sheet);[next performClick:nil];layout(sheet);clickable(button(sheet.contentView,@"Create Environment"),sheet);snapshot(sheet,@"create-review");[button(sheet.contentView,@"Cancel") performClick:nil];NSCAssert(!m.createController,@"wizard did not close");
+    for(NSNumber *width in @[@1120,@960]){[m.window setContentSize:NSMakeSize(width.doubleValue,720)];layout(m.window);[m create:nil];id controller=m.createController;NSWindow *sheet=[controller window];[sheet makeKeyWindow];layout(sheet);NSCAssert(button(sheet.contentView,@"Cancel").frame.size.width<160,@"create action button stretched across the panel");NSStackView *body=[controller valueForKey:@"body"];NSView *heading=body.arrangedSubviews.firstObject;NSCAssert(NSMaxY(heading.frame)>body.bounds.size.height-64,@"sheet content starts halfway down the panel");
+        NSPopUpButton *sourceKind=[controller valueForKey:@"sourceKind"];NSCAssert([sourceKind isKindOfClass:NSPopUpButton.class],@"missing source selector");
+        [sourceKind selectItemAtIndex:1];[NSApp sendAction:sourceKind.action to:sourceKind.target from:sourceKind];layout(sheet);
+        NSCAssert([[controller valueForKey:@"kind"] isEqual:@"debian"],@"source choice did not respond");
+        [[controller valueForKey:@"name"] setStringValue:@"layout-test"];
+        NSCAssert([[controller valueForKey:@"cpus"] isKindOfClass:NSComboBox.class] && [[controller valueForKey:@"memory"] isKindOfClass:NSComboBox.class],@"create sheet has raw resource fields");
+        clickable(button(sheet.contentView,@"Create Environment"),sheet);snapshot(sheet,@"create-single-page");
+        [button(sheet.contentView,@"Cancel") performClick:nil];NSCAssert(!m.createController,@"create sheet did not close");
     }
     [m.window orderOut:nil];puts("PASS: manager layout, sheet hit targets, boolean JSON, resource presets/custom values, login checkbox and combined permissions");
 }}

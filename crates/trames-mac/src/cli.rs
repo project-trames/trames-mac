@@ -354,6 +354,14 @@ fn environments(args: &[String], selected: Option<&str>) -> Result<u8> {
                 super::background::start_mode(&root, name, Some(options))?;
                 return Ok(0);
             }
+            if flag == "--kernel" && mode == "hosted" && options.is_empty() {
+                let root = env::root()?;
+                if op == "restart" {
+                    env::stop(&root, name)?;
+                }
+                super::background::start_mode(&root, name, None)?;
+                return Ok(0);
+            }
         }
     }
     if matches!(op, "start" | "stop" | "restart" | "enable" | "disable") {

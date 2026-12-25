@@ -404,3 +404,14 @@
 "Host permissions follow your local defaults and can be changed in Host Interop. Shared folders can be authorized later." = "宿主权限遵循本机默认设置，可在“宿主互操作”中随时修改。共享目录可稍后授权。";
 "Share alias must use letters, numbers, '-' or '_'." = "共享别名仅限字母、数字、“-”或“_”。";
 "Guest path must be an absolute path starting with '/'." = "环境内路径必须是以“/”开头的绝对路径。";
+"Startup kernel" = "启动内核";
+"Running kernel" = "当前内核";
+"Applies on next start" = "下次启动生效";
+"Choose Hosted or HVF Guest kernel for Start and Restart." = "选择启动与重启时使用的 Hosted 或 HVF Guest 内核。";
+"Guest automatically sizes CPU and memory from environment settings." = "Guest 会根据环境配置与已安装模板自动分配 CPU 与内存。";
+"Mount authorized Mac folders when using Guest kernel." = "使用 Guest 内核时挂载已授权的 Mac 目录。";
+"Saving startup kernel…" = "正在保存启动内核设置…";
+"Alpine Linux" = "Alpine Linux";
+"Debian Linux" = "Debian Linux";
+"Android (Waydroid)" = "Android (Waydroid)";
+"File or folder" = "文件或目录";

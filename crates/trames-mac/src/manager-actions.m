@@ -19,6 +19,7 @@ static void showTextSheet(NSWindow *window,NSString *title,NSString *subtitle,NS
 @property(weak) TramesManager *manager;
 @property NSStackView *body;
 @property NSTextField *name;
+@property NSPopUpButton *sourceKind;
 @property NSTextField *source;
 @property NSPopUpButton *boot;
 @property NSPopUpButton *packages;
@@ -27,51 +28,97 @@ static void showTextSheet(NSWindow *window,NSString *title,NSString *subtitle,NS
 @property NSComboBox *memory;
 @property NSTextField *errorLabel;
 @property NSString *kind;
-@property NSInteger step;
 @end
 @implementation TMCreateController
 - (instancetype)initWithManager:(TramesManager *)manager {
-    NSPanel *panel=[[NSPanel alloc]initWithContentRect:NSMakeRect(0,0,620,600) styleMask:NSWindowStyleMaskTitled backing:NSBackingStoreBuffered defer:NO];
-    if((self=[super initWithWindow:panel])){self.manager=manager;self.kind=@"alpine";self.name=input(@"",T(@"Environment name"));self.source=input(@"",T(@"Choose a file or directory…"));self.source.editable=NO;
-        self.boot=[[NSPopUpButton alloc]initWithFrame:NSZeroRect pullsDown:NO];[self.boot addItemsWithTitles:@[@"shell",@"systemd"]];self.packages=[[NSPopUpButton alloc]initWithFrame:NSZeroRect pullsDown:NO];[self.packages addItemsWithTitles:@[T(@"Daily tools (default)"),T(@"Daily + development tools"),T(@"Minimal base only")]];
-        self.cpus=TMResourceCombo(@"resources.cpus",@"all");self.memory=TMResourceCombo(@"resources.memory",@"auto");self.clipboard=[NSButton checkboxWithTitle:T(@"Allow clipboard access on this Mac") target:nil action:nil];self.clipboard.state=NSControlStateValueOn;
+    NSPanel *panel=[[NSPanel alloc]initWithContentRect:NSMakeRect(0,0,520,420) styleMask:NSWindowStyleMaskTitled backing:NSBackingStoreBuffered defer:NO];
+    if((self=[super initWithWindow:panel])){
+        self.manager=manager;self.kind=@"alpine";
+        self.name=input(@"",T(@"Environment name"));[self.name.widthAnchor constraintEqualToConstant:230].active=YES;
+        self.sourceKind=[[NSPopUpButton alloc]initWithFrame:NSZeroRect pullsDown:NO];
+        NSArray *choices=@[
+            @[@"alpine",@"Alpine Linux"],
+            @[@"debian",@"Debian Linux"],
+            @[@"android",@"Android (Waydroid)"],
+            @[@"custom",@"Custom ARM64 rootfs"],
+            @[@"profile",@"From a TOML profile"],
+            @[@"backup",@"Restore a backup"],
+        ];
+        for(NSArray *choice in choices){[self.sourceKind addItemWithTitle:T(choice[1])];self.sourceKind.lastItem.representedObject=choice[0];}
+        self.sourceKind.target=self;self.sourceKind.action=@selector(kindChanged:);[self.sourceKind.widthAnchor constraintEqualToConstant:230].active=YES;
+        self.source=input(@"",T(@"Choose a file or directory…"));self.source.editable=NO;[self.source.widthAnchor constraintEqualToConstant:230].active=YES;
+        self.boot=[[NSPopUpButton alloc]initWithFrame:NSZeroRect pullsDown:NO];[self.boot addItemsWithTitles:@[@"shell",@"systemd"]];[self.boot.widthAnchor constraintEqualToConstant:230].active=YES;
+        self.packages=[[NSPopUpButton alloc]initWithFrame:NSZeroRect pullsDown:NO];[self.packages addItemsWithTitles:@[T(@"Daily tools (default)"),T(@"Daily + development tools"),T(@"Minimal base only")]];[self.packages.widthAnchor constraintEqualToConstant:230].active=YES;
+        self.cpus=TMResourceCombo(@"resources.cpus",@"all");self.memory=TMResourceCombo(@"resources.memory",@"auto");
+        self.clipboard=[NSButton checkboxWithTitle:T(@"Allow clipboard access on this Mac") target:nil action:nil];self.clipboard.state=NSControlStateValueOn;
         self.errorLabel=TMLabel(@"",12,NO);self.errorLabel.textColor=NSColor.systemRedColor;self.errorLabel.hidden=YES;
-        self.body=TMStack(@[],YES);self.body.alignment=NSLayoutAttributeWidth;self.body.edgeInsets=NSEdgeInsetsMake(24,24,20,24);TMPin(self.body,panel.contentView,0);panel.title=T(@"New Environment");panel.becomesKeyOnlyIfNeeded=NO;[self render];}
+        self.body=TMStack(@[],YES);self.body.alignment=NSLayoutAttributeWidth;self.body.spacing=14;self.body.edgeInsets=NSEdgeInsetsMake(20,22,18,22);
+        TMPin(self.body,panel.contentView,0);panel.title=T(@"New Environment");panel.becomesKeyOnlyIfNeeded=NO;[self render];
+        [panel setInitialFirstResponder:self.name];
+    }
     return self;
 }
 - (void)render {
     for(NSView *v in self.body.arrangedSubviews.copy){[self.body removeArrangedSubview:v];[v removeFromSuperview];}
-    [self.body addArrangedSubview:TMLabel(T(@"New Environment"),22,NO)];NSArray *steps=@[@"1 · Choose source",@"2 · Configure",@"3 · Review and authorize"];[self.body addArrangedSubview:TMLabel(T(steps[self.step]),12,YES)];
-    if(self.step==0){NSArray *choices=@[@[@"alpine",@"Alpine — lightweight Linux"],@[@"debian",@"Debian — daily tools and optional systemd"],@[@"android",@"Android — Waydroid images and adapters"],@[@"custom",@"Custom ARM64 rootfs"],@[@"profile",@"From a TOML profile"],@[@"backup",@"Restore a backup"]];
-        for(NSArray *choice in choices){TMButton *b=TMButtonMake(choice[1],self,@selector(kind:),choice[0]);b.state=[self.kind isEqual:choice[0]]?NSControlStateValueOn:NSControlStateValueOff;b.bezelStyle=NSBezelStylePush;b.buttonType=NSButtonTypeToggle;[self.body addArrangedSubview:b];}
-    }else if(self.step==1){[self.body addArrangedSubview:TMRow(@"Environment name",@"",self.name)];
-        if([@[@"custom",@"android",@"profile",@"backup"] containsObject:self.kind]){[self.body addArrangedSubview:TMLabel([self.kind isEqual:@"android"]?T(@"Select the Android adapter package. Official Waydroid images are downloaded separately."):T(@"Choose an ARM64 rootfs, TOML profile or Trames backup."),12,YES)];[self.body addArrangedSubview:self.source];[self.body addArrangedSubview:TMButtonMake(@"Choose…",self,@selector(choose:),nil)];}
-        if([self.kind isEqual:@"debian"]){[self.body addArrangedSubview:TMRow(@"Boot mode",@"",self.boot)];[self.body addArrangedSubview:TMRow(@"Debian tools",@"",self.packages)];}
-        if(![@[@"profile",@"backup"] containsObject:self.kind]){[self.body addArrangedSubview:TMRow(@"CPU cores",@"all, or a positive core count",self.cpus)];[self.body addArrangedSubview:TMRow(@"Memory",@"auto shares host memory; a size is a demand-backed limit",self.memory)];}
-        if(!self.errorLabel.hidden)[self.body addArrangedSubview:self.errorLabel];
-    }else{[self.body addArrangedSubview:TMGroup(@[TMRowRaw(T(@"Environment name"),@"",TMLabel(self.name.stringValue,13,NO)),TMRowRaw(T(@"Source"),@"",TMLabel(self.source.stringValue.length?self.source.stringValue:self.kind,12,YES))])];[self.body addArrangedSubview:self.clipboard];[self.body addArrangedSubview:TMLabel(T(@"Host permissions follow your local defaults and can be changed in Host Interop. Shared folders can be authorized later."),12,YES)];[self.body addArrangedSubview:TMLabel(T(@"The new environment receives its own identity. Existing environments are not replaced."),12,YES)];}
-    NSView *gap=[NSView new];[gap.heightAnchor constraintGreaterThanOrEqualToConstant:5].active=YES;[gap setContentHuggingPriority:1 forOrientation:NSLayoutConstraintOrientationVertical];[self.body addArrangedSubview:gap];
-    NSMutableArray *actions=[NSMutableArray arrayWithObject:TMButtonMake(@"Cancel",self,@selector(cancel:),nil)];if(self.step)[actions addObject:TMButtonMake(@"Back",self,@selector(back:),nil)];[actions addObject:TMButtonMake(self.step==2?@"Create Environment":@"Continue",self,@selector(next:),nil)];NSView *actionGap=[NSView new];[actionGap setContentHuggingPriority:1 forOrientation:NSLayoutConstraintOrientationHorizontal];[actions insertObject:actionGap atIndex:0];[self.body addArrangedSubview:TMStack(actions,NO)];
+    [self.body addArrangedSubview:TMLabel(T(@"New Environment"),18,NO)];
+    NSMutableArray *mainRows=[NSMutableArray arrayWithObjects:
+        TMRow(@"Environment name",@"",self.name),
+        TMRow(@"Source",@"",self.sourceKind),
+        nil];
+    if([@[@"custom",@"android",@"profile",@"backup"] containsObject:self.kind]){
+        NSStackView *picker=TMStack(@[self.source,TMButtonMake(@"Choose…",self,@selector(choose:),nil)],NO);picker.spacing=8;
+        NSString *help=[self.kind isEqual:@"android"]?@"Select the Android adapter package. Official Waydroid images are downloaded separately.":@"Choose an ARM64 rootfs, TOML profile or Trames backup.";
+        [mainRows addObject:TMRow(@"File or folder",help,picker)];
+    }
+    if([self.kind isEqual:@"debian"]){
+        [mainRows addObject:TMRow(@"Boot mode",@"",self.boot)];
+        [mainRows addObject:TMRow(@"Debian tools",@"",self.packages)];
+    }
+    [self.body addArrangedSubview:TMGroup(mainRows)];
+    if(![@[@"profile",@"backup"] containsObject:self.kind]){
+        [self.body addArrangedSubview:TMGroup(@[
+            TMRow(@"CPU cores",@"all, or a positive core count",self.cpus),
+            TMRow(@"Memory",@"auto shares host memory; a size is a demand-backed limit",self.memory),
+        ])];
+    }
+    [self.body addArrangedSubview:self.clipboard];
+    [self.body addArrangedSubview:TMLabel(T(@"Host permissions follow your local defaults and can be changed in Host Interop. Shared folders can be authorized later."),11,YES)];
+    if(!self.errorLabel.hidden)[self.body addArrangedSubview:self.errorLabel];
+    TMButton *cancelBtn=TMButtonMake(@"Cancel",self,@selector(cancel:),nil);cancelBtn.keyEquivalent=@"\033";
+    TMButton *createBtn=TMButtonMake(@"Create Environment",self,@selector(submit:),nil);createBtn.keyEquivalent=@"\r";
+    NSView *actionGap=[NSView new];[actionGap setContentHuggingPriority:1 forOrientation:NSLayoutConstraintOrientationHorizontal];
+    [self.body addArrangedSubview:TMStack(@[actionGap,cancelBtn,createBtn],NO)];
+    [self.window.contentView layoutSubtreeIfNeeded];
+    NSSize fit=self.body.fittingSize;
+    [self.window setContentSize:NSMakeSize(520,MAX(320,fit.height))];
 }
-- (void)kind:(TMButton *)sender{self.kind=sender.payload;self.source.stringValue=@"";self.errorLabel.hidden=YES;[self render];}
+- (void)kindChanged:(NSPopUpButton *)sender{self.kind=sender.selectedItem.representedObject;self.source.stringValue=@"";self.errorLabel.hidden=YES;[self render];}
 - (void)choose:(id)sender{(void)sender;NSOpenPanel *p=[NSOpenPanel openPanel];p.canChooseDirectories=[self.kind isEqual:@"custom"];p.canChooseFiles=YES;if([p runModal]==NSModalResponseOK){self.source.stringValue=p.URL.path;self.errorLabel.hidden=YES;[self render];}}
 - (void)cancel:(id)sender{(void)sender;[self.manager.window endSheet:self.window];[self close];self.manager.createController=nil;}
-- (void)back:(id)sender{(void)sender;self.errorLabel.hidden=YES;self.step--;[self render];}
-- (void)next:(id)sender {
-    (void)sender;if(self.step==0){self.errorLabel.hidden=YES;self.step++;[self render];return;}
-    if(self.step==1){NSString *n=self.name.stringValue;NSCharacterSet *allowed=[NSCharacterSet characterSetWithCharactersInString:@"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_"];if(!n.length||n.length>40||[n rangeOfCharacterFromSet:allowed.invertedSet].location!=NSNotFound){self.errorLabel.stringValue=T(@"Use letters, numbers, '-' or '_' (1–40 characters).");self.errorLabel.hidden=NO;[self render];NSBeep();return;}
-        if([@[@"custom",@"android",@"profile",@"backup"] containsObject:self.kind]&&!self.source.stringValue.length){self.errorLabel.stringValue=T(@"Choose a source file or directory first.");self.errorLabel.hidden=NO;[self render];NSBeep();return;}self.errorLabel.hidden=YES;self.step++;[self render];return;}
-    NSString *name=self.name.stringValue;NSMutableArray *args=[NSMutableArray arrayWithArray:@[@"env",@"create",name]];
-    if([self.kind isEqual:@"backup"])args=[NSMutableArray arrayWithArray:@[@"env",@"restore",name,self.source.stringValue]];
+- (void)submit:(id)sender {
+    (void)sender;
+    NSString *n=[self.name.stringValue stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    NSCharacterSet *allowed=[NSCharacterSet characterSetWithCharactersInString:@"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_"];
+    if(!n.length||n.length>40||[n rangeOfCharacterFromSet:allowed.invertedSet].location!=NSNotFound){
+        self.errorLabel.stringValue=T(@"Use letters, numbers, '-' or '_' (1–40 characters).");self.errorLabel.hidden=NO;[self render];NSBeep();return;
+    }
+    if([@[@"custom",@"android",@"profile",@"backup"] containsObject:self.kind]&&!self.source.stringValue.length){
+        self.errorLabel.stringValue=T(@"Choose a source file or directory first.");self.errorLabel.hidden=NO;[self render];NSBeep();return;
+    }
+    NSMutableArray *args=[NSMutableArray arrayWithArray:@[@"env",@"create",n]];
+    if([self.kind isEqual:@"backup"])args=[NSMutableArray arrayWithArray:@[@"env",@"restore",n,self.source.stringValue]];
     else if([self.kind isEqual:@"profile"])[args addObjectsFromArray:@[@"--config",self.source.stringValue,@"--new-identity"]];
-    else {if([self.kind isEqual:@"custom"])[args addObjectsFromArray:@[@"--rootfs",self.source.stringValue]];else [args addObjectsFromArray:@[@"--distro",self.kind]];
+    else {
+        if([self.kind isEqual:@"custom"])[args addObjectsFromArray:@[@"--rootfs",self.source.stringValue]];
+        else [args addObjectsFromArray:@[@"--distro",self.kind]];
         if([self.kind isEqual:@"android"])[args addObjectsFromArray:@[@"--rootfs",self.source.stringValue]];
         if(![self.kind isEqual:@"android"])[args addObjectsFromArray:@[@"--init",[self.kind isEqual:@"debian"]?self.boot.titleOfSelectedItem:@"shell"]];
         [args addObjectsFromArray:@[@"--cpus",TMString(TMResourceValue(self.cpus)),@"--memory",TMString(TMResourceValue(self.memory))]];
-        if([self.kind isEqual:@"debian"])[args addObjectsFromArray:@[@"--packages",@[@"standard",@"development",@"minimal"][self.packages.indexOfSelectedItem]]];}
-    TramesManager *manager=self.manager;BOOL clipboard=self.clipboard.state==NSControlStateValueOn;[self cancel:nil];manager.pendingSelectionName=name;
-    NSString *key=[@"create:" stringByAppendingString:name];
-    [manager run:args owner:key name:name title:T(@"Creating environment and preparing tools…") quiet:NO input:nil completion:^(NSString *out,int code){(void)out;if(!code){manager.pendingSelectionName=name;if(!clipboard)[manager run:@[@"env",@"grant",name,@"clipboard",@"off"] owner:[@"grant:" stringByAppendingString:name] name:name title:T(@"Saving host grant…") quiet:NO input:nil completion:nil];}}];
+        if([self.kind isEqual:@"debian"])[args addObjectsFromArray:@[@"--packages",@[@"standard",@"development",@"minimal"][self.packages.indexOfSelectedItem]]];
+    }
+    TramesManager *manager=self.manager;BOOL clipboard=self.clipboard.state==NSControlStateValueOn;[self cancel:nil];manager.pendingSelectionName=n;
+    NSString *key=[@"create:" stringByAppendingString:n];
+    [manager run:args owner:key name:n title:T(@"Creating environment and preparing tools…") quiet:NO input:nil completion:^(NSString *out,int code){(void)out;if(!code){manager.pendingSelectionName=n;if(!clipboard)[manager run:@[@"env",@"grant",n,@"clipboard",@"off"] owner:[@"grant:" stringByAppendingString:n] name:n title:T(@"Saving host grant…") quiet:NO input:nil completion:nil];}}];
 }
 @end
 
@@ -212,6 +259,25 @@ static void showTextSheet(NSWindow *window,NSString *title,NSString *subtitle,NS
     [self run:@[@"_manager",@"save",self.selectedKey] owner:self.selectedKey name:row[@"name"] title:T(@"Creating host profile…") quiet:NO input:body completion:^(NSString *out,int code){(void)out;if(!code)TMEditFile(path);}];
 }
 - (void)revealConfig:(id)sender{(void)sender;NSString *path=[self selectedRow][@"path"];if(path)[NSWorkspace.sharedWorkspace activateFileViewerSelectingURLs:@[[NSURL fileURLWithPath:path]]];}
+- (void)kernelChanged:(NSControl *)sender {
+    if(self.rendering)return;
+    NSDictionary *row=[self selectedRow];if(!row)return;
+    NSString *key=self.selectedKey,*base=row[@"revision"];
+    NSString *kernel=[TMValue(row,@"deployment.kernel") isEqual:@"guest"]?@"guest":@"hosted";
+    NSString *net=TMString(TMValue(row,@"deployment.network"));if(![@[@"host",@"outbound",@"offline"] containsObject:net])net=@"host";
+    id rawShares=TMValue(row,@"deployment.shares");BOOL shares=[rawShares isKindOfClass:NSNumber.class] && [rawShares boolValue];
+    if([sender.identifier isEqual:@"deployment.kernel"])kernel=((NSPopUpButton *)sender).selectedItem.representedObject;
+    else if([sender.identifier isEqual:@"deployment.network"])net=((NSPopUpButton *)sender).selectedItem.representedObject;
+    else if([sender.identifier isEqual:@"deployment.shares"])shares=((NSButton *)sender).state==NSControlStateValueOn;
+    __weak TramesManager *weakSelf=self;
+    [self run:@[@"_manager",@"kernel",key,kernel,net,shares?@"on":@"off",base] owner:key name:row[@"name"] title:T(@"Saving startup kernel…") quiet:NO input:nil completion:^(NSString *out,int code){
+        TramesManager *owner=weakSelf;
+        if(code){[owner showError:out];return;}
+        NSDictionary *result=[NSJSONSerialization JSONObjectWithData:[out dataUsingEncoding:NSUTF8StringEncoding] options:0 error:nil];
+        if([owner.revisions[key] isEqual:base] && [result[@"revision"] isKindOfClass:NSString.class])owner.revisions[key]=result[@"revision"];
+        if([row[@"state"] hasPrefix:@"running"])[owner.pendingRestart addObject:key];
+    }];
+}
 - (void)permission:(NSPopUpButton *)sender {
     NSString *cap=sender.identifier;BOOL allow=sender.indexOfSelectedItem==1;NSDictionary *row=[self selectedRow];NSString *key=self.selectedKey,*base=row[@"revision"];
     NSDictionary *description=nil;for(NSDictionary *c in self.snapshot[@"capabilities"])if([c[@"key"] isEqual:cap])description=c;

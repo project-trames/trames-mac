@@ -346,7 +346,8 @@ static NSString *systemName(NSDictionary *row){NSDictionary *c=row[@"config"];if
             TMButton *open=TMButtonMake(isRunning(r)?(android?@"Open Desktop":@"Open Terminal"):@"Start Environment",self,@selector(start:),nil);open.enabled=![self hasWork:self.selectedKey] && [r[@"config"] isKindOfClass:NSDictionary.class];
             NSMutableArray *actions=[NSMutableArray arrayWithObject:open];if(isRunning(r)){TMButton *stop=TMButtonMake(@"Stop",self,@selector(stop:),nil);stop.enabled=![self hasWork:self.selectedKey];[actions addObject:stop];}[actions addObject:TMButtonMake(@"More…",self,@selector(more:),nil)];
             NSString *stateText=T(r[@"state"]?:@"");
-            NSString *subtitle=isRunning(r)?[NSString stringWithFormat:@"%@ · %@ · %@",systemName(r),stateText,[r[@"guest_kernel"] boolValue]?T(@"Guest"):T(@"Hosted")]:[NSString stringWithFormat:@"%@ · %@",systemName(r),stateText];
+            BOOL runningGuest=[r[@"guest_kernel"] isKindOfClass:NSNumber.class] && [r[@"guest_kernel"] boolValue];
+            NSString *subtitle=isRunning(r)?[NSString stringWithFormat:@"%@ · %@ · %@",systemName(r),stateText,runningGuest?T(@"Guest"):T(@"Hosted")]:[NSString stringWithFormat:@"%@ · %@",systemName(r),stateText];
             [self heading:r[@"name"] subtitle:subtitle actions:actions];
             if(self.jobs[self.selectedKey] && ![r[@"config"] isKindOfClass:NSDictionary.class]){[self renderActivity];}
             else if(![r[@"config"] isKindOfClass:NSDictionary.class]){[self.content addArrangedSubview:TMLabel(r[@"error"],13,YES)];[self.content addArrangedSubview:TMButtonMake(@"Open Configuration in Editor",self,@selector(externalEditor:),nil)];}
@@ -363,7 +364,13 @@ static NSString *systemName(NSDictionary *row){NSDictionary *c=row[@"config"];if
 - (void)renderOverview {
     NSDictionary *r=[self selectedRow];NSMutableArray *rows=[NSMutableArray new];
     for(NSArray *f in @[@[@"CPU cores",@"resources.cpus"],@[@"Memory",@"resources.memory"],@[@"Network mode",@"network.mode"],@[@"Boot mode",@"boot.mode"]])[rows addObject:TMRow(f[0],@"",TMLabel(T(TMString(TMValue(r[@"config"],f[1]))),13,NO))];
-    if(isRunning(r))[rows addObject:TMRow(@"Kernel mode",@"",TMLabel([r[@"guest_kernel"] boolValue]?T(@"Guest"):T(@"Hosted"),13,NO))];
+    NSString *nextKernel=[TMValue(r,@"deployment.kernel") isEqual:@"guest"]?@"guest":@"hosted";
+    NSPopUpButton *kernelPopup=[[NSPopUpButton alloc]initWithFrame:NSZeroRect pullsDown:NO];kernelPopup.identifier=@"deployment.kernel";
+    for(NSArray *item in @[@[@"hosted",@"Hosted"],@[@"guest",@"Guest"]]){[kernelPopup addItemWithTitle:T(item[1])];kernelPopup.lastItem.representedObject=item[0];if([nextKernel isEqual:item[0]])[kernelPopup selectItem:kernelPopup.lastItem];}
+    kernelPopup.target=self;kernelPopup.action=@selector(kernelChanged:);kernelPopup.enabled=![self hasWork:self.selectedKey];[kernelPopup.widthAnchor constraintEqualToConstant:160].active=YES;
+    BOOL runningGuest=[r[@"guest_kernel"] isKindOfClass:NSNumber.class] && [r[@"guest_kernel"] boolValue];
+    NSString *kernelHelp=isRunning(r)?[NSString stringWithFormat:@"%@ · %@",T(@"Running kernel"),runningGuest?T(@"Guest"):T(@"Hosted")]:T(@"Applies on next start");
+    [rows addObject:TMRowRaw(T(@"Startup kernel"),kernelHelp,kernelPopup)];
     [self section:@"Saved configuration" view:TMGroup(rows)];[self.content addArrangedSubview:TMLabel(T(@"Memory is allocated on demand. Saved settings apply at the next environment start."),11,YES)];
     [self section:@"Configuration source" view:TMGroup(@[TMRow([r[@"source"] isEqual:@"host"]?@"Host env.toml":@"Guest /etc/trames/env.toml",r[@"source_note"],TMButtonMake(@"View TOML",self,@selector(showTOML:),nil))])];
     if([TMValue(r,@"config.environment.type") isEqual:@"android"])[self section:@"Android workspace" view:TMGroup(@[TMRow(@"Application packages",@"Install an APK after Android finishes starting.",TMButtonMake(@"Install APK…",self,@selector(installAPK:),nil))])];
@@ -388,6 +395,22 @@ static NSString *systemName(NSDictionary *row){NSDictionary *c=row[@"config"];if
 - (void)renderConfiguration {
     NSDictionary *r=[self selectedRow];[self.content addArrangedSubview:TMLabel([r[@"source"] isEqual:@"host"]?r[@"profile"]:T(@"The guest profile is cached at last start. Saving creates an explicit host profile."),11,YES)];
     [self.content addArrangedSubview:TMStack(@[TMButtonMake(@"View TOML",self,@selector(displayTOML:),nil),TMButtonMake(@"Open in Editor",self,@selector(externalEditor:),nil),spacer()],NO)];
+    NSString *savedKernel=[TMValue(r,@"deployment.kernel") isEqual:@"guest"]?@"guest":@"hosted";
+    NSString *savedGuestNet=TMString(TMValue(r,@"deployment.network"));if(![@[@"host",@"outbound",@"offline"] containsObject:savedGuestNet])savedGuestNet=@"host";
+    id rawShares=TMValue(r,@"deployment.shares");BOOL savedShares=[rawShares isKindOfClass:NSNumber.class] && [rawShares boolValue];
+    NSPopUpButton *kernelMode=[[NSPopUpButton alloc]initWithFrame:NSZeroRect pullsDown:NO];kernelMode.identifier=@"deployment.kernel";
+    for(NSArray *item in @[@[@"hosted",@"Hosted"],@[@"guest",@"Guest"]]){[kernelMode addItemWithTitle:T(item[1])];kernelMode.lastItem.representedObject=item[0];if([savedKernel isEqual:item[0]])[kernelMode selectItem:kernelMode.lastItem];}
+    kernelMode.target=self;kernelMode.action=@selector(kernelChanged:);kernelMode.enabled=![self hasWork:self.selectedKey];[kernelMode.widthAnchor constraintEqualToConstant:190].active=YES;
+    NSMutableArray *kernelRows=[NSMutableArray arrayWithObject:TMRow(@"Kernel mode",@"Choose Hosted or HVF Guest kernel for Start and Restart.",kernelMode)];
+    if([savedKernel isEqual:@"guest"]){
+        NSPopUpButton *guestNet=[[NSPopUpButton alloc]initWithFrame:NSZeroRect pullsDown:NO];guestNet.identifier=@"deployment.network";
+        for(NSArray *item in @[@[@"host",@"Host"],@[@"outbound",@"Outbound"],@[@"offline",@"Offline"]]){[guestNet addItemWithTitle:T(item[1])];guestNet.lastItem.representedObject=item[0];if([savedGuestNet isEqual:item[0]])[guestNet selectItem:guestNet.lastItem];}
+        guestNet.target=self;guestNet.action=@selector(kernelChanged:);guestNet.enabled=![self hasWork:self.selectedKey];[guestNet.widthAnchor constraintEqualToConstant:190].active=YES;
+        [kernelRows addObject:TMRow(@"Guest network",@"Guest automatically sizes CPU and memory from environment settings.",guestNet)];
+        NSButton *guestShares=[NSButton checkboxWithTitle:@"" target:self action:@selector(kernelChanged:)];guestShares.identifier=@"deployment.shares";guestShares.state=savedShares?NSControlStateValueOn:NSControlStateValueOff;guestShares.enabled=![self hasWork:self.selectedKey];
+        [kernelRows addObject:TMRow(@"Allow shared host folders",@"Mount authorized Mac folders when using Guest kernel.",guestShares)];
+    }
+    [self section:@"Startup kernel" view:TMGroup(kernelRows)];
     NSString *section=nil;NSMutableArray *group=[NSMutableArray new];
     for(NSDictionary *field in self.snapshot[@"fields"]){NSString *path=field[@"path"],*kind=field[@"kind"];
         if([TMValue(r,@"config.environment.type") isEqual:@"android"] && [path hasPrefix:@"session."])continue;

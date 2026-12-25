@@ -1024,10 +1024,12 @@ fn terminal(r: &Path, n: &str, args: &[String]) -> Result<()> {
             .as_ref()
             .map_or(String::new(), |id| format!("-{id}"))
     ));
+    let exe = std::env::current_exe()?;
+    let exe = fs::canonicalize(&exe).unwrap_or(exe);
     let text = format!(
         "#!/bin/sh\nexport TRAMES_HOME={}\nexec {} -e {} {}\n",
         shell_quote(&r.to_string_lossy()),
-        shell_quote(&std::env::current_exe()?.to_string_lossy()),
+        shell_quote(&exe.to_string_lossy()),
         shell_quote(n),
         session
             .as_ref()

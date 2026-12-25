@@ -660,7 +660,9 @@ pub fn run(
         None
     };
     if interop.is_some() && vulkan && !android_init && !filesystem {
-        let bundle = std::env::current_exe()?
+        let exe = std::env::current_exe()?;
+        let exe = std::fs::canonicalize(&exe).unwrap_or(exe);
+        let bundle = exe
             .parent()
             .ok_or("missing executable directory")?
             .join("../Resources/GuestVulkan");

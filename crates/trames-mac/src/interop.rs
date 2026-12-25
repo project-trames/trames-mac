@@ -236,7 +236,9 @@ impl Host {
             return Err(ioe("argv must be a nonempty string array"));
         }
         let mut command = if request.request.method == "host.cli" {
-            let mut c = Command::new(std::env::current_exe()?);
+            let exe = std::env::current_exe()?;
+            let exe = std::fs::canonicalize(&exe).unwrap_or(exe);
+            let mut c = Command::new(exe);
             c.env("TRAMES_HOME", &self.root);
             c.args(delegated(&argv, &self.config.environment.uuid)?);
             c
@@ -475,15 +477,19 @@ impl Host {
                         None => Err("Command no longer exists".into()),
                     }
                 }
-                "ui.manager" => Command::new(std::env::current_exe()?)
-                    .env("TRAMES_HOME", &self.root)
-                    .args(["-e", &self.config.environment.name, "gui"])
-                    .stdin(Stdio::null())
-                    .stdout(Stdio::null())
-                    .stderr(Stdio::null())
-                    .spawn()
-                    .map(|_| json!({"opened":true}))
-                    .map_err(|e| e.to_string()),
+                "ui.manager" => {
+                    let exe = std::env::current_exe()?;
+                    let exe = std::fs::canonicalize(&exe).unwrap_or(exe);
+                    Command::new(exe)
+                        .env("TRAMES_HOME", &self.root)
+                        .args(["-e", &self.config.environment.name, "gui"])
+                        .stdin(Stdio::null())
+                        .stdout(Stdio::null())
+                        .stderr(Stdio::null())
+                        .spawn()
+                        .map(|_| json!({"opened":true}))
+                        .map_err(|e| e.to_string())
+                }
                 "host.exec" | "host.cli" => match self.spawn(&request) {
                     Ok(job) => {
                         if self.trace {

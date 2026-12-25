@@ -45,6 +45,7 @@ fn xml(s: &str) -> Result<String> {
 }
 fn plist(root: &Path, name: &str) -> Result<String> {
     let exe = std::env::current_exe()?;
+    let exe = fs::canonicalize(&exe).unwrap_or(exe);
     let error = root.join("logs").join(format!("{name}.log"));
     // The agent executes live terminal and GUI work over Unix sockets.
     // There are no XPC transactions for launchd to classify as interactive.
@@ -179,6 +180,7 @@ pub fn start(root: &Path, name: &str) -> Result<()> {
     start_mode(root, name, options.as_deref())
 }
 pub fn start_mode(root: &Path, name: &str, guest: Option<&[String]>) -> Result<()> {
+    let display = name;
     let identity = environments::identity(root, name)?;
     let name = identity.as_str();
     environments::load(&environments::directory(root, name)?)?;
@@ -223,7 +225,7 @@ pub fn start_mode(root: &Path, name: &str, guest: Option<&[String]>) -> Result<(
     }
     let mut log_offset = fs::metadata(&log).map_or(0, |m| m.len());
     let mode_label = if guest.is_some() { "Guest" } else { "Hosted" };
-    eprintln!("Starting {name} ({mode_label})…");
+    eprintln!("Starting {display} ({mode_label})…");
     let mut text = plist(root, name)?;
     if let Some(options) = guest {
         trames_distro::resident::Foreground::service(options)?;
@@ -254,7 +256,7 @@ pub fn start_mode(root: &Path, name: &str, guest: Option<&[String]>) -> Result<(
     } else {
         ctl(&["kickstart", &target(root, name)])?;
     }
-    eprintln!("Waiting for {name} to become ready…");
+    eprintln!("Waiting for {display} to become ready…");
     let stream_log = |offset: &mut u64| {
         use std::io::{Read, Seek, Write};
         let Ok(mut file) = fs::File::open(&log) else {
@@ -280,7 +282,7 @@ pub fn start_mode(root: &Path, name: &str, guest: Option<&[String]>) -> Result<(
         stream_log(&mut log_offset);
         if environments::running(root, name) && console_ready(&readiness_socket(root, name)?) {
             stream_log(&mut log_offset);
-            eprintln!("Started {name} in background");
+            eprintln!("Started {display} in background");
             return Ok(());
         }
         std::thread::sleep(Duration::from_millis(50));

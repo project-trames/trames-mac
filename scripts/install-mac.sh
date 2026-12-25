@@ -1,6 +1,6 @@
 #!/bin/bash
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Per-user install; environments live outside the application and survive upgrades.
+# Environments and command-line links remain per-user for both channels.
 set -euo pipefail
 source_dir="$(cd "$(dirname "$0")" && pwd)"
 source_app="${1:-$source_dir/Trames.app}"
@@ -11,7 +11,9 @@ case "$identifier" in
   org.trames.Trames.mac.dev) product_name="Trames Dev"; cli_name="trames-dev"; path_name="path-dev.sh" ;;
   *) echo 'Source is not a recognized Trames application.' >&2; exit 1 ;;
 esac
-app_dir="${TRAMES_APPLICATIONS_DIR:-$HOME/Applications}"
+default_dir="$HOME/Applications"
+if [[ "$cli_name" == trames ]]; then default_dir=/Applications; fi
+app_dir="${TRAMES_APPLICATIONS_DIR:-$default_dir}"
 bin_dir="${TRAMES_BIN_DIR:-$HOME/.local/bin}"
 # Persist the CLI path for new login and interactive shells. A guarded source
 # file makes upgrades/idempotent reinstallation independent of profile contents.
@@ -65,9 +67,19 @@ rollback() {
   if [[ -d "$previous" && ! -e "$dest" ]]; then mv "$previous" "$dest"; fi
 }
 trap rollback EXIT
-# Refuse CLI conflicts before replacing any installed application.
-if [[ -e "$bin_dir/$cli_name" || -L "$bin_dir/$cli_name" ]]; then
-  [[ -L "$bin_dir/$cli_name" && "$(readlink "$bin_dir/$cli_name")" == "$dest/Contents/MacOS/trames-mac-run" ]] || { echo "CLI path already exists: $bin_dir/$cli_name. Choose a different TRAMES_BIN_DIR." >&2; exit 1; }
+# Only the previous stable default is eligible for automatic relinking.
+link="$bin_dir/$cli_name"
+runner="$dest/Contents/MacOS/trames-mac-run"
+legacy="$HOME/Applications/Trames.app/Contents/MacOS/trames-mac-run"
+if [[ -L "$link" ]]; then
+  current=$(readlink "$link")
+  if [[ "$current" != "$runner" && ! ( "$dest" == /Applications/Trames.app && "$current" == "$legacy" ) ]]; then
+    echo "CLI path already exists: $link. Choose a different TRAMES_BIN_DIR." >&2
+    exit 1
+  fi
+elif [[ -e "$link" ]]; then
+  echo "CLI path already exists: $link. Choose a different TRAMES_BIN_DIR." >&2
+  exit 1
 fi
 /usr/bin/ditto "$source_app" "$stage"
 /usr/bin/codesign --verify --strict "$stage"
@@ -77,18 +89,38 @@ if [[ -e "$dest" ]]; then
   mv "$dest" "$previous"
 fi
 mv "$stage" "$dest"
-if [[ ! -L "$bin_dir/$cli_name" ]]; then
-  ln -s "$dest/Contents/MacOS/trames-mac-run" "$bin_dir/$cli_name"
+if [[ ! -L "$link" ]]; then
+  ln -s "$runner" "$link"
+elif [[ "$current" != "$runner" ]]; then
+  ln -s "$runner" "$link.new-$$"
+  mv -fh "$link.new-$$" "$link"
 fi
 rm -rf "$previous"
 # Existing Finder-generated Terminal launchers must use shell, because env start
 # now returns after background startup. Touch only known generated launchers.
 python3 - "$dest" "$product_name" <<'PYTHON'
-import os,pathlib,shlex,sys
+import os,pathlib,plistlib,shlex,sys,tempfile
 app=pathlib.Path(sys.argv[1]); product=sys.argv[2]
-if 'TRAMES_HOME' not in os.environ and app.parent != pathlib.Path.home()/'Applications':
+system_stable = app == pathlib.Path('/Applications/Trames.app')
+if 'TRAMES_HOME' not in os.environ and not system_stable and app.parent != pathlib.Path.home()/'Applications':
     sys.exit(0)  # A custom install must not rewrite another installation's launchers.
 registry=pathlib.Path(os.environ.get('TRAMES_HOME',str(pathlib.Path.home()/'Library/Application Support'/product)))
+if system_stable:
+    old = str(pathlib.Path.home()/'Applications/Trames.app/Contents/MacOS/trames-mac-run')
+    jobs = list((registry/'services').glob('*.plist'))
+    if 'TRAMES_HOME' not in os.environ:
+        jobs.extend((pathlib.Path.home()/'Library/LaunchAgents').glob('org.trames.stable.env.*.plist'))
+    for job in jobs:
+        if job.is_symlink() or not job.is_file():
+            continue
+        data = plistlib.loads(job.read_bytes())
+        args = data.get('ProgramArguments', [])
+        if args[:3] != [old, 'env', '_serve']:
+            continue
+        args[0] = str(app/'Contents/MacOS/trames-mac-run')
+        with tempfile.NamedTemporaryFile(dir=job.parent, delete=False) as tmp:
+            plistlib.dump(data, tmp)
+        os.replace(tmp.name, job)
 for path in (registry/'launchers').glob('*.command'):
     text=path.read_text()
     if 'export TRAMES_HOME=' not in text or 'trames-mac-run' not in text:

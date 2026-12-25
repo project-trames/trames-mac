@@ -116,7 +116,7 @@ fn fields() -> Vec<Value> {
             "components.thunking",
             "Native function acceleration",
             "Native components",
-            "choice",
+            "switch",
             &["auto", "false"],
             "Mac runs ordinary instructions natively; interpreter thunks are not enabled",
         ),
@@ -195,6 +195,9 @@ fn snapshot(r: &Path) -> Result<Value> {
             value["autostart"] =
                 super::super::background::login_enabled(r, &c.environment.uuid).into();
         }
+        value["guest_kernel"] = super::super::background::guest_service(r, &row.name)
+            .unwrap_or(false)
+            .into();
         match inspect(&row.path) {
             Ok(detail) => {
                 value
@@ -216,8 +219,11 @@ fn snapshot(r: &Path) -> Result<Value> {
         Ok(n) => (n, None),
         Err(e) => (Vec::new(), Some(e.to_string())),
     };
+    let max_cpus = std::thread::available_parallelism()
+        .map_or(1, usize::from)
+        .min(trames_hvf::max_parallel_cpus());
     Ok(
-        json!({"version":1,"environments":environments,"networks":networks,"networks_error":networks_error,
+        json!({"version":1,"app_version":env!("CARGO_PKG_VERSION"),"max_cpus":max_cpus,"environments":environments,"networks":networks,"networks_error":networks_error,
         "global":config,"global_error":global_error,"global_path":r.join("config.toml"),"registry":r,
         "fields":fields(),"capabilities":capabilities(),"product":super::super::product::name()}),
     )
@@ -528,6 +534,29 @@ mod tests {
             assert!(permission(&p, key, true, base).is_err());
             assert_eq!(fs::read(p.join("env.toml")).unwrap(), profile);
             assert_eq!(fs::read(p.join("grants.toml")).unwrap(), authorization);
+        }
+    }
+    #[test]
+    fn components_thunking_switch_accepts_false_and_auto() {
+        let f = Fixture::new();
+        let p = f.env();
+        let thunking = fields()
+            .into_iter()
+            .find(|item| item["path"] == "components.thunking")
+            .unwrap();
+        assert_eq!(thunking["kind"], "switch");
+        for value in [json!(false), json!("auto")] {
+            let request = Patch {
+                version: 1,
+                revision: revision(&p).unwrap(),
+                changes: BTreeMap::from([("components.thunking".into(), value.clone())]),
+            };
+            let (after, _) = prepare(&p, &request).unwrap();
+            save(&p, &after).unwrap();
+            assert_eq!(
+                serde_json::to_value(&load(&p).unwrap().components.thunking).unwrap(),
+                value
+            );
         }
     }
     #[test]

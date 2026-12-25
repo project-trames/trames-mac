@@ -86,11 +86,14 @@ void TMConfigureScroll(NSScrollView *scroll) {
     scroll.scrollerStyle=NSScrollerStyleOverlay;scroll.autohidesScrollers=YES;
     scroll.verticalScroller.controlSize=NSControlSizeSmall;scroll.drawsBackground=NO;
 }
+static NSUInteger gMaxCpus=0;
+void TMSetMaxCpus(NSUInteger maxCpus){gMaxCpus=maxCpus;}
 NSComboBox *TMResourceCombo(NSString *path,id value) {
     NSComboBox *combo=[NSComboBox new];combo.identifier=path;combo.editable=YES;combo.completes=YES;
     NSMutableArray *options=[NSMutableArray new];NSString *display=TMString(value);
     if([path isEqual:@"resources.cpus"]){
-        [options addObject:T(@"All cores")];for(NSUInteger i=1;i<=NSProcessInfo.processInfo.activeProcessorCount;i++)[options addObject:[@(i) stringValue]];
+        NSUInteger maxCpus=gMaxCpus?:NSProcessInfo.processInfo.activeProcessorCount;
+        [options addObject:T(@"All cores")];for(NSUInteger i=1;i<=maxCpus;i++)[options addObject:[@(i) stringValue]];
         if([display isEqual:@"all"])display=T(@"All cores");
     }else{
         BOOL limit=[path isEqual:@"resources.memory_limit"];
@@ -117,12 +120,15 @@ NSView *TMGroup(NSArray<NSView *> *rows) {
     for(NSView *row in rows){if(stack.arrangedSubviews.count){NSBox *line=[NSBox new];line.boxType=NSBoxSeparator;[stack addArrangedSubview:line];}[stack addArrangedSubview:row];}
     TMPin(stack,panel,1);return panel;
 }
-NSView *TMRow(NSString *title,NSString *help,NSView *value) {
-    NSTextField *label=TMLabel(T(title),13,NO);NSStackView *left=TMStack(@[label],YES);left.spacing=3;
-    if(help.length)[left addArrangedSubview:TMLabel(T(help),11,YES)];
+NSView *TMRowRaw(NSString *title,NSString *help,NSView *value) {
+    NSTextField *label=TMLabel(title,13,NO);NSStackView *left=TMStack(@[label],YES);left.spacing=3;
+    if(help.length)[left addArrangedSubview:TMLabel(help,11,YES)];
     [left setContentCompressionResistancePriority:250 forOrientation:NSLayoutConstraintOrientationHorizontal];
     NSStackView *row=TMStack(@[left,spacer(),value],NO);row.edgeInsets=NSEdgeInsetsMake(12,14,12,14);row.spacing=12;
     [value setContentCompressionResistancePriority:750 forOrientation:NSLayoutConstraintOrientationHorizontal];return row;
+}
+NSView *TMRow(NSString *title,NSString *help,NSView *value) {
+    return TMRowRaw(T(title),help.length?T(help):@"",value);
 }
 id TMValue(NSDictionary *object,NSString *path) {
     id v=object;for(NSString *key in [path componentsSeparatedByString:@"."]){if(![v isKindOfClass:NSDictionary.class])return NSNull.null;v=v[key];}return v?:NSNull.null;
@@ -144,13 +150,43 @@ static NSString *systemName(NSDictionary *row){NSDictionary *c=row[@"config"];if
 }
 - (BOOL)applicationShouldTerminateAfterLastWindowClosed:(NSApplication *)app{(void)app;return YES;}
 - (void)applicationDidBecomeActive:(NSNotification *)note{(void)note;if(self.window && !NSApp.modalWindow){[self.sessions removeObjectForKey:self.selectedKey?:@""];[self refresh:nil];}}
+- (void)openSettings:(id)sender{(void)sender;self.page=@"settings";[self render];}
 - (void)applicationDidFinishLaunching:(NSNotification *)note {
-    (void)note;[self initializeModel];TMObserveInterfaceStyle();[NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
+    (void)note;
+    NSString *bundleId=NSBundle.mainBundle.bundleIdentifier;
+    if(bundleId.length){
+        pid_t selfPid=getpid();
+        NSString *selfExec=NSBundle.mainBundle.executablePath;
+        for(NSRunningApplication *running in [NSRunningApplication runningApplicationsWithBundleIdentifier:bundleId]){
+            if(running.processIdentifier!=selfPid && (!selfExec.length || [running.executableURL.path isEqual:selfExec])){
+                [running activateWithOptions:0];[NSApp terminate:nil];return;
+            }
+        }
+    }
+    [self initializeModel];TMObserveInterfaceStyle();[NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
     NSImage *icon=[[NSImage alloc]initWithContentsOfURL:[NSBundle.mainBundle URLForResource:@"Trames" withExtension:@"icns"]];if(icon)NSApp.applicationIconImage=icon;
-    NSMenu *menu=[NSMenu new];NSMenuItem *app=[NSMenuItem new];[menu addItem:app];NSMenu *sub=[NSMenu new];[sub addItemWithTitle:[NSString stringWithFormat:T(@"Quit %@"),productName()] action:@selector(terminate:) keyEquivalent:@"q"];app.submenu=sub;
+    NSMenu *menu=[NSMenu new];
+    NSMenuItem *app=[NSMenuItem new];[menu addItem:app];NSMenu *sub=[NSMenu new];
+    NSMenuItem *about=[[NSMenuItem alloc]initWithTitle:[NSString stringWithFormat:T(@"About %@"),productName()] action:@selector(showAbout:) keyEquivalent:@""];about.target=self;[sub addItem:about];
+    [sub addItem:[NSMenuItem separatorItem]];
+    NSMenuItem *prefs=[[NSMenuItem alloc]initWithTitle:T(@"Settings…") action:@selector(openSettings:) keyEquivalent:@","];prefs.target=self;[sub addItem:prefs];
+    [sub addItem:[NSMenuItem separatorItem]];
+    [sub addItemWithTitle:[NSString stringWithFormat:T(@"Hide %@"),productName()] action:@selector(hide:) keyEquivalent:@"h"];
+    NSMenuItem *hideOthers=[sub addItemWithTitle:T(@"Hide Others") action:@selector(hideOtherApplications:) keyEquivalent:@"h"];hideOthers.keyEquivalentModifierMask=NSEventModifierFlagCommand|NSEventModifierFlagOption;
+    [sub addItemWithTitle:T(@"Show All") action:@selector(unhideAllApplications:) keyEquivalent:@""];
+    [sub addItem:[NSMenuItem separatorItem]];
+    [sub addItemWithTitle:[NSString stringWithFormat:T(@"Quit %@"),productName()] action:@selector(terminate:) keyEquivalent:@"q"];app.submenu=sub;
+    NSMenuItem *file=[NSMenuItem new];[menu addItem:file];file.submenu=[[NSMenu alloc]initWithTitle:T(@"File")];
+    NSMenuItem *newEnv=[[NSMenuItem alloc]initWithTitle:T(@"New Environment…") action:@selector(create:) keyEquivalent:@"n"];newEnv.target=self;[file.submenu addItem:newEnv];
+    NSMenuItem *refreshItem=[[NSMenuItem alloc]initWithTitle:T(@"Refresh") action:@selector(refresh:) keyEquivalent:@"r"];refreshItem.target=self;[file.submenu addItem:refreshItem];
+    [file.submenu addItem:[NSMenuItem separatorItem]];
+    [file.submenu addItemWithTitle:T(@"Close Window") action:@selector(performClose:) keyEquivalent:@"w"];
     NSMenuItem *edit=[NSMenuItem new];[menu addItem:edit];edit.submenu=[[NSMenu alloc]initWithTitle:T(@"Edit")];
     NSArray *names=@[@"Undo",@"Redo",@"Cut",@"Copy",@"Paste",@"Select All"];SEL sels[]={@selector(undo:),@selector(redo:),@selector(cut:),@selector(copy:),@selector(paste:),@selector(selectAll:)};NSArray *keys=@[@"z",@"Z",@"x",@"c",@"v",@"a"];
-    for(NSUInteger i=0;i<names.count;i++)[edit.submenu addItemWithTitle:T(names[i]) action:sels[i] keyEquivalent:keys[i]];NSApp.mainMenu=menu;
+    for(NSUInteger i=0;i<names.count;i++)[edit.submenu addItemWithTitle:T(names[i]) action:sels[i] keyEquivalent:keys[i]];
+    NSMenuItem *win=[NSMenuItem new];[menu addItem:win];win.submenu=[[NSMenu alloc]initWithTitle:T(@"Window")];
+    [win.submenu addItemWithTitle:T(@"Minimize") action:@selector(performMiniaturize:) keyEquivalent:@"m"];
+    NSApp.mainMenu=menu;NSApp.windowsMenu=win.submenu;
     self.window=[[NSWindow alloc]initWithContentRect:NSMakeRect(0,0,1120,760) styleMask:NSWindowStyleMaskTitled|NSWindowStyleMaskClosable|NSWindowStyleMaskMiniaturizable|NSWindowStyleMaskResizable backing:NSBackingStoreBuffered defer:NO];self.window.title=productName();self.window.minSize=NSMakeSize(960,610);self.window.releasedWhenClosed=NO;[self.window center];
     NSSplitView *split=[[NSSplitView alloc]initWithFrame:self.window.contentView.bounds];split.vertical=YES;split.dividerStyle=NSSplitViewDividerStyleThin;split.delegate=self;split.autoresizingMask=NSViewWidthSizable|NSViewHeightSizable;[self.window.contentView addSubview:split];
     NSVisualEffectView *side=[[NSVisualEffectView alloc]initWithFrame:NSMakeRect(0,0,280,760)];side.material=NSVisualEffectMaterialSidebar;side.blendingMode=NSVisualEffectBlendingModeBehindWindow;
@@ -247,6 +283,7 @@ static NSString *systemName(NSDictionary *row){NSDictionary *c=row[@"config"];if
         TramesManager *owner=weakSelf;owner.refreshing=NO;
         if(!code){NSError *error=nil;NSDictionary *snapshot=[NSJSONSerialization JSONObjectWithData:[out dataUsingEncoding:NSUTF8StringEncoding] options:0 error:&error];
             if([snapshot isKindOfClass:NSDictionary.class] && [snapshot[@"version"] isEqual:@1]){
+                if([snapshot[@"max_cpus"] isKindOfClass:NSNumber.class])TMSetMaxCpus([snapshot[@"max_cpus"] unsignedIntegerValue]);
                 owner.snapshot=snapshot;owner.rows=snapshot[@"environments"];[owner mergeCreationTasks];
                 if(!owner.selectedKey)owner.selectedKey=[NSUserDefaults.standardUserDefaults stringForKey:@"ManagerSelectedEnvironment"];
                 if(owner.pendingSelectionName){for(NSDictionary *r in owner.rows)if([r[@"name"] isEqual:owner.pendingSelectionName] && [r[@"config"] isKindOfClass:NSDictionary.class]){owner.selectedKey=[owner keyForRow:r];owner.pendingSelectionName=nil;break;}}
@@ -299,7 +336,9 @@ static NSString *systemName(NSDictionary *row){NSDictionary *c=row[@"config"];if
             BOOL android=[TMValue(r,@"config.environment.type") isEqual:@"android"];
             TMButton *open=TMButtonMake(isRunning(r)?(android?@"Open Desktop":@"Open Terminal"):@"Start Environment",self,@selector(start:),nil);open.enabled=![self hasWork:self.selectedKey] && [r[@"config"] isKindOfClass:NSDictionary.class];
             NSMutableArray *actions=[NSMutableArray arrayWithObject:open];if(isRunning(r)){TMButton *stop=TMButtonMake(@"Stop",self,@selector(stop:),nil);stop.enabled=![self hasWork:self.selectedKey];[actions addObject:stop];}[actions addObject:TMButtonMake(@"More…",self,@selector(more:),nil)];
-            [self heading:r[@"name"] subtitle:[NSString stringWithFormat:@"%@ · %@",systemName(r),T(r[@"state"]?:@"")] actions:actions];
+            NSString *stateText=T(r[@"state"]?:@"");
+            NSString *subtitle=isRunning(r)?[NSString stringWithFormat:@"%@ · %@ · %@",systemName(r),stateText,[r[@"guest_kernel"] boolValue]?T(@"Guest"):T(@"Hosted")]:[NSString stringWithFormat:@"%@ · %@",systemName(r),stateText];
+            [self heading:r[@"name"] subtitle:subtitle actions:actions];
             if(self.jobs[self.selectedKey] && ![r[@"config"] isKindOfClass:NSDictionary.class]){[self renderActivity];}
             else if(![r[@"config"] isKindOfClass:NSDictionary.class]){[self.content addArrangedSubview:TMLabel(r[@"error"],13,YES)];[self.content addArrangedSubview:TMButtonMake(@"Open Configuration in Editor",self,@selector(externalEditor:),nil)];}
             else if(self.tabs.selectedSegment==0)[self renderOverview];
@@ -315,14 +354,15 @@ static NSString *systemName(NSDictionary *row){NSDictionary *c=row[@"config"];if
 - (void)renderOverview {
     NSDictionary *r=[self selectedRow];NSMutableArray *rows=[NSMutableArray new];
     for(NSArray *f in @[@[@"CPU cores",@"resources.cpus"],@[@"Memory",@"resources.memory"],@[@"Network mode",@"network.mode"],@[@"Boot mode",@"boot.mode"]])[rows addObject:TMRow(f[0],@"",TMLabel(T(TMString(TMValue(r[@"config"],f[1]))),13,NO))];
+    if(isRunning(r))[rows addObject:TMRow(@"Kernel mode",@"",TMLabel([r[@"guest_kernel"] boolValue]?T(@"Guest"):T(@"Hosted"),13,NO))];
     [self section:@"Saved configuration" view:TMGroup(rows)];[self.content addArrangedSubview:TMLabel(T(@"Memory is allocated on demand. Saved settings apply at the next environment start."),11,YES)];
-    [self section:@"Configuration source" view:TMGroup(@[TMRow([r[@"source"] isEqual:@"host"]?@"Host env.toml":@"Guest /etc/trames/env.toml",T(r[@"source_note"]),TMButtonMake(@"View TOML",self,@selector(showTOML:),nil))])];
+    [self section:@"Configuration source" view:TMGroup(@[TMRow([r[@"source"] isEqual:@"host"]?@"Host env.toml":@"Guest /etc/trames/env.toml",r[@"source_note"],TMButtonMake(@"View TOML",self,@selector(showTOML:),nil))])];
     if([TMValue(r,@"config.environment.type") isEqual:@"android"])[self section:@"Android workspace" view:TMGroup(@[TMRow(@"Application packages",@"Install an APK after Android finishes starting.",TMButtonMake(@"Install APK…",self,@selector(installAPK:),nil))])];
     else {
         NSMutableArray *terminals=[NSMutableArray arrayWithObject:TMRow(@"Independent terminals",@"Each open creates another session in the same environment.",TMButtonMake(@"New Terminal",self,@selector(newTerminal:),nil))];
         for(NSDictionary *session in self.sessions[self.selectedKey]){
             BOOL attached=[session[@"attached"] boolValue];TMButton *attach=TMButtonMake(attached?@"Connected":@"Reattach",self,@selector(attachSession:),session[@"id"]);attach.enabled=!attached && isRunning(r);
-            [terminals addObject:TMRow([NSString stringWithFormat:T(@"Terminal %@"),session[@"id"]],TMString(session[@"state"]),attach)];
+            [terminals addObject:TMRowRaw([NSString stringWithFormat:T(@"Terminal %@"),session[@"id"]],T(TMString(session[@"state"])),attach)];
         }
         [self section:@"Terminal sessions" view:TMGroup(terminals)];
         if(isRunning(r) && !self.sessions[self.selectedKey]){__weak TramesManager *weakSelf=self;NSString *key=self.selectedKey;dispatch_async(dispatch_get_main_queue(),^{[weakSelf querySessions:key];});}
@@ -383,17 +423,17 @@ static NSString *systemName(NSDictionary *row){NSDictionary *c=row[@"config"];if
     [self run:@[@"_manager",@"validate",key] owner:[@"query:toml:" stringByAppendingString:key] name:[self selected] title:T(@"View TOML") quiet:YES input:data completion:^(NSString *out,int code){TramesManager *owner=weakSelf;if(code){[owner showError:out];return;}NSDictionary *value=[NSJSONSerialization JSONObjectWithData:[out dataUsingEncoding:NSUTF8StringEncoding] options:0 error:nil];NSAlert *a=[NSAlert new];a.messageText=T(@"Effective TOML preview");a.informativeText=T(@"Uses the same configuration model as the CLI. Host grants are stored separately.");NSTextView *text=[[NSTextView alloc]initWithFrame:NSMakeRect(0,0,580,390)];text.string=value[@"toml"]?:@"";text.editable=NO;text.font=[NSFont monospacedSystemFontOfSize:12 weight:NSFontWeightRegular];NSScrollView *scroll=[[NSScrollView alloc]initWithFrame:text.frame];scroll.documentView=text;TMConfigureScroll(scroll);a.accessoryView=scroll;[a beginSheetModalForWindow:owner.window completionHandler:nil];}];
 }
 - (void)renderFiles {
-    NSDictionary *r=[self selectedRow];NSMutableArray *rows=[NSMutableArray new];id mounts=[self value:@"mounts"];if([mounts isKindOfClass:NSArray.class])for(NSUInteger i=0;i<[mounts count];i++){NSDictionary *m=mounts[i];NSString *alias=m[@"share"]?:m[@"host"]?:@"";NSString *host=TMString(TMValue(r,[@"grants.shares." stringByAppendingFormat:@"%@.host",alias]));NSString *help=[NSString stringWithFormat:@"%@ → %@%@",host.length?host:alias,m[@"target"],[m[@"readonly"] boolValue]?T(@" · Read only"):@""];[rows addObject:TMRow(alias,help,TMButtonMake(@"Remove Mount",self,@selector(removeMount:),@(i)))];}
+    NSDictionary *r=[self selectedRow];NSMutableArray *rows=[NSMutableArray new];id mounts=[self value:@"mounts"];if([mounts isKindOfClass:NSArray.class])for(NSUInteger i=0;i<[mounts count];i++){NSDictionary *m=mounts[i];NSString *alias=m[@"share"]?:m[@"host"]?:@"";NSString *host=TMString(TMValue(r,[@"grants.shares." stringByAppendingFormat:@"%@.host",alias]));NSString *help=[NSString stringWithFormat:@"%@ → %@%@",host.length?host:alias,m[@"target"],[m[@"readonly"] boolValue]?T(@" · Read only"):@""];[rows addObject:TMRowRaw(alias,help,TMButtonMake(@"Remove Mount",self,@selector(removeMount:),@(i)))];}
     if(!rows.count)[rows addObject:TMRow(@"No shared folders",@"Add a Mac folder and choose its guest path.",TMButtonMake(@"Add Shared Folder…",self,@selector(share:),nil))];else [self.content addArrangedSubview:TMButtonMake(@"Add Shared Folder…",self,@selector(share:),nil)];
     [self section:@"Mounted directories" view:TMGroup(rows)];[self.content addArrangedSubview:TMLabel(T(@"Portable configuration stores share aliases. Host paths and grants stay on this Mac."),11,YES)];
     NSMutableArray *authorized=[NSMutableArray new];NSDictionary *shares=TMValue(r,@"grants.shares");
     if([shares isKindOfClass:NSDictionary.class])for(NSString *alias in [shares.allKeys sortedArrayUsingSelector:@selector(compare:)]){
         BOOL used=NO;for(NSDictionary *mount in r[@"config"][@"mounts"])if([mount[@"share"] isEqual:alias])used=YES;
         TMButton *revoke=TMButtonMake(@"Revoke",self,@selector(revokeShare:),alias);revoke.enabled=!used;
-        [authorized addObject:TMRow(alias,used?T(@"Remove and save its mounts before revoking this directory."):shares[alias][@"host"],revoke)];
+        [authorized addObject:TMRowRaw(alias,used?T(@"Remove and save its mounts before revoking this directory."):shares[alias][@"host"],revoke)];
     }
     if(authorized.count)[self section:@"Authorized Mac folders" view:TMGroup(authorized)];
-    [self section:@"Private storage" view:TMGroup(@[TMRow(@"Environment files",r[@"path"],TMButtonMake(@"Show Storage in Finder",self,@selector(revealStorage:),nil)),TMRow(@"Backup and restore",@"Stop the environment before creating a backup.",TMButtonMake(@"Backup…",self,@selector(backup:),nil))])];
+    [self section:@"Private storage" view:TMGroup(@[TMRowRaw(T(@"Environment files"),r[@"path"],TMButtonMake(@"Show Storage in Finder",self,@selector(revealStorage:),nil)),TMRow(@"Backup and restore",@"Stop the environment before creating a backup.",TMButtonMake(@"Backup…",self,@selector(backup:),nil))])];
 }
 - (void)renderPermissions {
     NSDictionary *r=[self selectedRow];if([r[@"grants_error"] isKindOfClass:NSString.class])[self.content addArrangedSubview:TMLabel(r[@"grants_error"],12,YES)];NSMutableArray *rows=[NSMutableArray new];
@@ -413,30 +453,37 @@ static NSString *systemName(NSDictionary *row){NSDictionary *c=row[@"config"];if
 }
 - (void)dismissFailedTask:(TMButton *)sender{[self.jobs removeObjectForKey:sender.payload];self.selectedKey=nil;self.pendingSelectionName=nil;[self refresh:nil];}
 - (void)renderActiveTasks {
-    NSMutableArray *rows=[NSMutableArray new];for(TMJob *job in self.jobs.allValues)if(!job.quiet && !job.complete)[rows addObject:TMRow(job.name,job.title,TMLabel(T(@"Running"),12,YES))];if(rows.count)[self section:@"Active tasks" view:TMGroup(rows)];
+    NSMutableArray *rows=[NSMutableArray new];for(TMJob *job in self.jobs.allValues)if(!job.quiet && !job.complete)[rows addObject:TMRowRaw(job.name,job.title,TMLabel(T(@"Running"),12,YES))];if(rows.count)[self section:@"Active tasks" view:TMGroup(rows)];
 }
 - (void)renderNetworks {
     [self heading:T(@"Networks") subtitle:T(@"Trames-owned private networks; no macOS bridge is created.") actions:@[TMButtonMake(@"New Network…",self,@selector(createNetwork:),nil)]];if([self.snapshot[@"networks_error"] isKindOfClass:NSString.class])[self.content addArrangedSubview:TMLabel(self.snapshot[@"networks_error"],12,YES)];NSMutableArray *rows=[NSMutableArray new];
-    for(NSDictionary *n in self.snapshot[@"networks"]){NSString *help=[n[@"nat"] boolValue]?T(@"External access through NAT"):T(@"Internal network only");NSString *count=[NSString stringWithFormat:T(@"%lu assigned members"),(unsigned long)[n[@"members"] count]];[rows addObject:TMRow(n[@"name"],[help stringByAppendingFormat:@" · %@",count],TMButtonMake(@"Remove…",self,@selector(removeNetwork:),n[@"name"]))];}
+    for(NSDictionary *n in self.snapshot[@"networks"]){NSString *help=[n[@"nat"] boolValue]?T(@"External access through NAT"):T(@"Internal network only");NSString *count=[NSString stringWithFormat:T(@"%lu assigned members"),(unsigned long)[n[@"members"] count]];[rows addObject:TMRowRaw(n[@"name"],[help stringByAppendingFormat:@" · %@",count],TMButtonMake(@"Remove…",self,@selector(removeNetwork:),n[@"name"]))];}
     if(!rows.count)[rows addObject:TMRow(@"No private networks",@"Create a network, then select it in an environment's configuration.",TMLabel(@"",12,YES))];[self section:@"Trames networks" view:TMGroup(rows)];
     [self section:@"Host networking" view:TMGroup(@[TMRow(@"Direct Mac networking",@"Default mode. Normal host bind addresses and port conflicts apply.",TMLabel(T(@"No publisher needed"),12,YES))])];
 }
 - (void)renderSettings {
     [self heading:T(@"Trames Settings") subtitle:T(@"This Mac; independent from guest locale") actions:@[]];if([self.snapshot[@"global_error"] isKindOfClass:NSString.class])[self.content addArrangedSubview:TMLabel(self.snapshot[@"global_error"],12,YES)];
-    NSPopUpButton *defaults=[[NSPopUpButton alloc]initWithFrame:NSZeroRect pullsDown:NO];for(NSDictionary *r in self.rows)[defaults addItemWithTitle:r[@"name"]];[defaults selectItemWithTitle:TMString(TMValue(self.snapshot,@"global.default_environment"))];defaults.target=self;defaults.action=@selector(globalSetting:);defaults.identifier=@"default_environment";
+    NSMutableArray *realRows=[NSMutableArray new];for(NSDictionary *r in self.rows)if([r[@"config"] isKindOfClass:NSDictionary.class])[realRows addObject:r];
+    NSPopUpButton *defaults=[[NSPopUpButton alloc]initWithFrame:NSZeroRect pullsDown:NO];defaults.menu.autoenablesItems=NO;
+    NSString *currentDefault=TMString(TMValue(self.snapshot,@"global.default_environment"));BOOL matchedDefault=NO;
+    for(NSDictionary *r in realRows){[defaults addItemWithTitle:r[@"name"]];defaults.lastItem.representedObject=r[@"name"];if([r[@"name"] isEqual:currentDefault]){[defaults selectItem:defaults.lastItem];matchedDefault=YES;}}
+    if(!matchedDefault){[defaults insertItemWithTitle:T(@"Not selected") atIndex:0];[defaults itemAtIndex:0].enabled=NO;[defaults selectItemAtIndex:0];}
+    defaults.enabled=realRows.count>0;defaults.target=self;defaults.action=@selector(globalSetting:);defaults.identifier=@"default_environment";
     NSPopUpButton *appearance=[[NSPopUpButton alloc]initWithFrame:NSZeroRect pullsDown:NO];
     for(NSArray *item in @[@[@"system",@"Follow System"],@[@"light",@"Light"],@[@"dark",@"Dark"]]){[appearance addItemWithTitle:T(item[1])];appearance.lastItem.representedObject=item[0];if([TMInterfaceStyle() isEqual:item[0]])[appearance selectItem:appearance.lastItem];}
     appearance.target=self;appearance.action=@selector(interfaceStyleChanged:);appearance.identifier=@"interface-style";[appearance setAccessibilityLabel:T(@"Interface Style")];
     [self section:@"Appearance" view:TMGroup(@[TMRow(@"Interface Style",@"Changes the Trames interface only, leaving application themes inside environments unchanged.",appearance)])];
     [self section:@"General" view:TMGroup(@[TMRow(@"Default environment",@"Used when the CLI has no -e selection",defaults),TMRow(@"Interface language",@"Follows the macOS per-app language; guest locale is unchanged.",TMLabel(NSBundle.mainBundle.preferredLocalizations.firstObject?:@"",12,YES))])];
-    NSMutableArray *rows=[NSMutableArray new];for(NSDictionary *r in self.rows){NSButton *p=[NSButton checkboxWithTitle:@"" target:self action:@selector(autostart:)];p.state=[r[@"autostart"] boolValue]?NSControlStateValueOn:NSControlStateValueOff;p.identifier=[self keyForRow:r];[p setAccessibilityLabel:[NSString stringWithFormat:@"%@ — %@",r[@"name"],T(@"Start at login")]];[rows addObject:TMRow(r[@"name"],@"Start this environment at Mac user login",p)];}if(rows.count)[self section:@"Start at login" view:TMGroup(rows)];
-    [self section:@"Configuration and diagnostics" view:TMGroup(@[TMRow(@"Global defaults",self.snapshot[@"global_path"],TMButtonMake(@"Open in Editor",self,@selector(editGlobal:),nil)),TMRow(@"Version and environment information",@"Collect configuration and build identities",TMButtonMake(@"Diagnostics",self,@selector(doctor:),nil))])];
+    NSMutableArray *rows=[NSMutableArray new];for(NSDictionary *r in realRows){NSButton *p=[NSButton checkboxWithTitle:@"" target:self action:@selector(autostart:)];p.state=[r[@"autostart"] boolValue]?NSControlStateValueOn:NSControlStateValueOff;p.identifier=[self keyForRow:r];[p setAccessibilityLabel:[NSString stringWithFormat:@"%@ — %@",r[@"name"],T(@"Start at login")]];[rows addObject:TMRowRaw(r[@"name"],T(@"Start this environment at Mac user login"),p)];}if(rows.count)[self section:@"Start at login" view:TMGroup(rows)];
+    NSString *version=[NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"]?:TMString(self.snapshot[@"app_version"]);
+    NSString *versionHelp=version.length?[NSString stringWithFormat:@"%@ %@ · GPL-3.0-or-later",productName(),version]:@"GPL-3.0-or-later";
+    [self section:@"Configuration and diagnostics" view:TMGroup(@[TMRowRaw(T(@"Global defaults"),self.snapshot[@"global_path"],TMButtonMake(@"Open in Editor",self,@selector(editGlobal:),nil)),TMRow(@"Version and environment information",@"Collect configuration and build identities",TMButtonMake(@"Diagnostics",self,@selector(doctor:),nil)),TMRowRaw(T(@"About and notices"),versionHelp,TMButtonMake(@"Third-Party Notices…",self,@selector(showNotices:),nil))])];
 }
 - (void)interfaceStyleChanged:(NSPopUpButton *)sender {TMSetInterfaceStyle(sender.selectedItem.representedObject);}
 - (void)revealStorage:(id)sender{(void)sender;NSString *path=[self selectedRow][@"path"];if(path)[NSWorkspace.sharedWorkspace activateFileViewerSelectingURLs:@[[NSURL fileURLWithPath:[path stringByAppendingPathComponent:@"store"]]]];}
 - (void)removeNetwork:(TMButton *)sender{if([self confirm:@"Remove Trames network?" message:@"Attached environments must be stopped. Private environment files are preserved."])[self run:@[@"network",@"remove",sender.payload] owner:[@"network:" stringByAppendingString:sender.payload] name:sender.payload title:T(@"Removing network…") quiet:NO input:nil completion:nil];}
 - (void)autostart:(NSButton *)sender{NSDictionary *row=nil;for(NSDictionary *r in self.rows)if([[self keyForRow:r] isEqual:sender.identifier])row=r;if(row)[self run:@[@"env",sender.state==NSControlStateValueOn?@"enable":@"disable",row[@"name"]] owner:[self keyForRow:row] name:row[@"name"] title:T(@"Saving login setting…") quiet:NO input:nil completion:nil];}
-- (void)editGlobal:(id)sender{(void)sender;NSString *path=self.snapshot[@"global_path"];if([NSFileManager.defaultManager fileExistsAtPath:path])[NSWorkspace.sharedWorkspace openURL:[NSURL fileURLWithPath:path]];else self.status.stringValue=T(@"Set a default environment first to create config.toml.");}
+- (void)editGlobal:(id)sender{(void)sender;NSString *path=self.snapshot[@"global_path"];if([NSFileManager.defaultManager fileExistsAtPath:path])TMEditFile(path);else [self showError:T(@"Set a default environment first to create config.toml.")];}
 - (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication *)app{(void)app;for(TMJob *job in self.jobs.allValues)if(!job.quiet&&!job.complete){self.status.stringValue=T(@"A management task is still running. Wait for it to finish before closing.");return NSTerminateCancel;}for(NSDictionary *d in self.drafts.allValues)if(d.count){if(![self confirm:@"Discard unsaved drafts?" message:@"Environment configuration files have not been changed."])return NSTerminateCancel;break;}for(dispatch_source_t source in self.watches)dispatch_source_cancel(source);return NSTerminateNow;}
 @end
 void trames_manager_run(void){TramesManagerLoadActions();@autoreleasepool{[NSApplication sharedApplication];TramesManager *manager=[TramesManager new];NSApp.delegate=manager;[NSApp run];(void)manager;}}

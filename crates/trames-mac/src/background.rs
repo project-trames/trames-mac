@@ -221,6 +221,9 @@ pub fn start_mode(root: &Path, name: &str, guest: Option<&[String]>) -> Result<(
         let _ = fs::remove_file(log.with_extension("log.1"));
         fs::rename(&log, log.with_extension("log.1"))?;
     }
+    let mut log_offset = fs::metadata(&log).map_or(0, |m| m.len());
+    let mode_label = if guest.is_some() { "Guest" } else { "Hosted" };
+    eprintln!("Starting {name} ({mode_label})…");
     let mut text = plist(root, name)?;
     if let Some(options) = guest {
         trames_distro::resident::Foreground::service(options)?;
@@ -251,14 +254,38 @@ pub fn start_mode(root: &Path, name: &str, guest: Option<&[String]>) -> Result<(
     } else {
         ctl(&["kickstart", &target(root, name)])?;
     }
+    eprintln!("Waiting for {name} to become ready…");
+    let stream_log = |offset: &mut u64| {
+        use std::io::{Read, Seek, Write};
+        let Ok(mut file) = fs::File::open(&log) else {
+            return;
+        };
+        let Ok(len) = file.metadata().map(|m| m.len()) else {
+            return;
+        };
+        if len < *offset {
+            *offset = 0;
+        }
+        if len > *offset && file.seek(io::SeekFrom::Start(*offset)).is_ok() {
+            let mut buf = Vec::new();
+            if file.read_to_end(&mut buf).is_ok() && !buf.is_empty() {
+                let _ = io::stderr().write_all(&buf);
+                let _ = io::stderr().flush();
+                *offset += buf.len() as u64;
+            }
+        }
+    };
     let until = Instant::now() + Duration::from_secs(60);
     while Instant::now() < until {
+        stream_log(&mut log_offset);
         if environments::running(root, name) && console_ready(&readiness_socket(root, name)?) {
+            stream_log(&mut log_offset);
             eprintln!("Started {name} in background");
             return Ok(());
         }
         std::thread::sleep(Duration::from_millis(50));
     }
+    stream_log(&mut log_offset);
     let _ = unload(root, name);
     Err(format!(
         "background startup did not become ready; inspect {}",

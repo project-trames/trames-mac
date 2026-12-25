@@ -478,7 +478,13 @@ static NSString *systemName(NSDictionary *row){NSDictionary *c=row[@"config"];if
 }
 - (void)renderActivity {
     TMJob *job=self.jobs[self.selectedKey]?:self.jobs[[@"create:" stringByAppendingString:[self selected]?:@""]];if(!job)for(TMJob *candidate in self.jobs.allValues)if(!candidate.quiet && [candidate.name isEqual:[self selected]])job=candidate;
-    [self.content addArrangedSubview:TMLabel(job?job.title:T(@"No operations recorded in this manager session."),13,NO)];
+    NSTextField *titleLabel=TMLabel(job?job.title:T(@"No operations recorded in this manager session."),13,NO);
+    if(job && !job.complete){
+        NSProgressIndicator *spinner=[NSProgressIndicator new];spinner.style=NSProgressIndicatorStyleSpinning;spinner.controlSize=NSControlSizeSmall;spinner.indeterminate=YES;[spinner sizeToFit];[spinner startAnimation:nil];
+        NSStackView *row=TMStack(@[spinner,titleLabel,spacer()],NO);row.spacing=8;[self.content addArrangedSubview:row];
+    }else{
+        [self.content addArrangedSubview:titleLabel];
+    }
     self.log=[[NSTextView alloc]initWithFrame:NSMakeRect(0,0,600,350)];self.log.editable=NO;self.log.font=[NSFont monospacedSystemFontOfSize:12 weight:NSFontWeightRegular];self.log.string=job.output?:@"";
     NSScrollView *logs=[NSScrollView new];logs.documentView=self.log;TMConfigureScroll(logs);logs.borderType=NSBezelBorder;[logs.heightAnchor constraintEqualToConstant:350].active=YES;[self.content addArrangedSubview:logs];
     if(job.complete && job.code && [job.key hasPrefix:@"create:"])[self.content addArrangedSubview:TMButtonMake(@"Dismiss Failed Task",self,@selector(dismissFailedTask:),job.key)];

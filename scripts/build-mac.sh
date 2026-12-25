@@ -70,6 +70,12 @@ for libc in ("musl", "glibc"):
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_bytes(data)
 VIDEO
+audio="$bundle/Contents/Resources/guest"
+if [[ -n "${TRAMES_GUEST_AUDIO_DIR:-}" ]]; then
+  python3 runtime/scripts/stage-audio-guest.py aarch64 "$TRAMES_GUEST_AUDIO_DIR" "$audio"
+else
+  rm -f "$audio"/aarch64/{musl,glibc}/libasound_module_pcm_trames.so
+fi
 cp THIRD_PARTY_NOTICES.txt "$bundle/Contents/Resources/THIRD_PARTY_NOTICES.txt"
 cp -R completions "$bundle/Contents/Resources/"
 cp apps/macos/Resources/Trames.icns "$bundle/Contents/Resources/Trames.icns"

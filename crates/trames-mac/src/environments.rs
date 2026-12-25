@@ -973,7 +973,14 @@ pub(super) fn start(r: &Path, n: &str, extra: &[String]) -> Result<u8> {
         args.push("--audio".into());
     }
     if c.components.audio_input {
-        args.push("--audio-input".into());
+        args.push(
+            if c.components.audio {
+                "--audio-input"
+            } else {
+                "--capture-only"
+            }
+            .into(),
+        );
     }
     if c.components.vaapi.resolve(true)? {
         args.push("--video".into());
@@ -1300,8 +1307,15 @@ fn apply_settings(c: &mut Config, settings: &[String]) -> Result<()> {
             "--cwd" => "session.cwd",
             "--vulkan" => "components.vulkan",
             "--vaapi" => "components.vaapi",
+            "--audio" => "components.audio",
+            "--audio-input" => "components.audio_input",
             "--thunking" => "components.thunking",
             _ => return Err(format!("unknown create option {key}").into()),
+        };
+        let value = match (path, value.as_str()) {
+            ("components.audio" | "components.audio_input", "on") => "true",
+            ("components.audio" | "components.audio_input", "off") => "false",
+            _ => value.as_str(),
         };
         set_config(c, path, value)?;
     }

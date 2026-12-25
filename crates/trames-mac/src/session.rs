@@ -448,6 +448,7 @@ impl Command {
                 "--cwd" => cwd = Some(arguments.next().ok_or("missing cwd")?),
                 "--video" => video = true,
                 "--audio" => audio = true,
+                "--capture-only" => audio_input = true,
                 "--audio-input" => {
                     audio = true;
                     audio_input = true;
@@ -660,6 +661,14 @@ pub fn run(
     } else {
         None
     };
+    if interop.is_some() && (audio || audio_input) && !android_init && !filesystem {
+        let bundle = std::env::current_exe()?
+            .canonicalize()?
+            .parent()
+            .ok_or("missing executable directory")?
+            .join("../Resources/guest");
+        trames_distro::audio::prepare_available(&bundle, &mut vfs)?;
+    }
     if interop.is_some() && vulkan && !android_init && !filesystem {
         let exe = std::env::current_exe()?;
         let exe = std::fs::canonicalize(&exe).unwrap_or(exe);

@@ -21,11 +21,11 @@ cargo build --release --locked -p trames-mac --example session_desktop
 cc -O2 -pthread -Dmain=trames_monitor_main \
     -DSESSION_GPU -DSESSION_BOOT -DSESSION_DISK -DSESSION_STREAM -DSESSION_CONSOLE -Wl,-dead_strip \
     -framework Hypervisor -framework Foundation -framework CoreFoundation -framework CoreVideo \
-    -framework VideoToolbox -framework CoreMedia -framework IOSurface -framework Metal -framework IOKit -framework AppKit \
+    -framework AVFoundation -framework AudioToolbox -framework AudioUnit -framework CoreAudio -framework VideoToolbox -framework CoreMedia -framework IOSurface -framework Metal -framework IOKit -framework AppKit \
     -framework QuartzCore -framework MetalPerformanceShaders -framework CoreGraphics -lc++ \
     runtime/tests/abi/guest/arm.c target/release/examples/libsession_desktop.a -lresolv -o "$out/trames-monitor"
 identity="${TRAMES_SIGN_IDENTITY:--}"
-sign=(--force --sign "$identity" --entitlements runtime/tests/abi/guest/hvf.plist)
+sign=(--force --sign "$identity" --entitlements apps/macos/Trames.entitlements)
 if [[ "$identity" != "-" ]]; then sign+=(--options runtime --timestamp); fi
 codesign "${sign[@]}" "$out/trames-monitor"
 cp "${images[@]}" "$resources/"

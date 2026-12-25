@@ -391,7 +391,8 @@
 "Renaming environment…" = "Renaming environment…";
 "Start with Guest Kernel…" = "Start with Guest Kernel…";
 "Start with Guest Kernel" = "Start with Guest Kernel";
-"Starts this environment on the resident HVF Guest kernel." = "Starts this environment on the resident HVF Guest kernel.";
+"Starts this environment on the resident HVF Guest kernel. Leave CPU and memory empty to follow environment settings automatically." = "Starts this environment on the resident HVF Guest kernel. Leave CPU and memory empty to follow environment settings automatically.";
+"Automatic" = "Automatic";
 "Guest network" = "Guest network";
 "Host" = "Host";
 "Outbound" = "Outbound";

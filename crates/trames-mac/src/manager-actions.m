@@ -114,10 +114,10 @@ static void showTextSheet(NSWindow *window,NSString *title,NSString *subtitle,NS
 }
 - (void)startGuestKernel:(id)sender {
     (void)sender;NSDictionary *r=[self selectedRow];NSString *n=r[@"name"],*key=self.selectedKey;if(!n||![r[@"config"] isKindOfClass:NSDictionary.class])return;
-    NSAlert *a=dialog(@"Start with Guest Kernel",@"Starts this environment on the resident HVF Guest kernel.");
+    NSAlert *a=dialog(@"Start with Guest Kernel",@"Starts this environment on the resident HVF Guest kernel. Leave CPU and memory empty to follow environment settings automatically.");
     NSPopUpButton *net=[[NSPopUpButton alloc]initWithFrame:NSZeroRect pullsDown:NO];
     for(NSArray *item in @[@[@"--host",@"Host"],@[@"--outbound",@"Outbound"],@[@"--offline",@"Offline"]]){[net addItemWithTitle:T(item[1])];net.lastItem.representedObject=item[0];}
-    NSTextField *cpus=input(@"",T(@"Default"));NSTextField *mem=input(@"4096",@"MiB");
+    NSTextField *cpus=input(@"",T(@"Automatic"));NSTextField *mem=input(@"",T(@"Automatic"));
     NSButton *shares=[NSButton checkboxWithTitle:T(@"Allow shared host folders") target:nil action:nil];
     a.accessoryView=accessory(@[TMRow(@"Guest network",@"",net),TMRow(@"CPU cores",@"",cpus),TMRow(@"Memory (MiB)",@"",mem),shares],460);
     if([a runModal]!=NSAlertFirstButtonReturn)return;

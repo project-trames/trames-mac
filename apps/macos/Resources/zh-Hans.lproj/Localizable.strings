@@ -391,7 +391,8 @@
 "Renaming environment…" = "正在重命名环境…";
 "Start with Guest Kernel…" = "使用 Guest 内核启动…";
 "Start with Guest Kernel" = "使用 Guest 内核启动";
-"Starts this environment on the resident HVF Guest kernel." = "使用常驻 HVF Guest 内核启动该环境。";
+"Starts this environment on the resident HVF Guest kernel. Leave CPU and memory empty to follow environment settings automatically." = "使用常驻 HVF Guest 内核启动该环境。CPU 与内存留空即可自动沿用环境配置。";
+"Automatic" = "自动";
 "Guest network" = "Guest 网络";
 "Host" = "宿主网络";
 "Outbound" = "仅出站";

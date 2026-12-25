@@ -156,7 +156,7 @@ static void showTextSheet(NSWindow *window,NSString *title,NSString *subtitle,NS
 - (void)create:(id)sender{(void)sender;if(self.createController)return;TMCreateController *c=[[TMCreateController alloc]initWithManager:self];self.createController=c;[self.window beginSheet:c.window completionHandler:nil];}
 - (void)start:(id)sender{
     (void)sender;NSString *n=[self selected];if(!n)return;NSDictionary *r=[self selectedRow];NSString *key=self.selectedKey;
-    if([r[@"state"] hasPrefix:@"running"])[self operation:@[@"env",@"terminal",n] title:T(@"Opening environment…")];
+    if([r[@"state"] hasPrefix:@"running"])[self operation:@[@"env",@"terminal",n] title:[TMValue(r,@"config.environment.type") isEqual:@"android"]?T(@"Opening environment…"):T(@"Opening Terminal…")];
     else {__weak TramesManager *weakSelf=self;[self run:@[@"env",@"start",n] owner:key name:n title:T(@"Starting environment…") quiet:NO input:nil completion:^(NSString *out,int code){(void)out;if(!code)[weakSelf.pendingRestart removeObject:key];}];}
 }
 - (void)startGuestKernel:(id)sender {
@@ -191,7 +191,7 @@ static void showTextSheet(NSWindow *window,NSString *title,NSString *subtitle,NS
     self.pendingSelectionName=target;
     [self run:@[@"env",@"rename",n,target] owner:key name:n title:T(@"Renaming environment…") quiet:NO input:nil completion:nil];
 }
-- (void)newTerminal:(id)sender{(void)sender;NSString *name=[self selected];if(name)[self operation:@[@"env",@"terminal",name] title:T(@"Opening environment…")];}
+- (void)newTerminal:(id)sender{(void)sender;NSString *name=[self selected];if(name)[self operation:@[@"env",@"terminal",name] title:T(@"Opening Terminal…")];}
 - (void)stop:(id)sender{
     (void)sender;NSString *n=[self selected],*key=self.selectedKey;
     if(n&&[self confirm:@"Stop environment?" message:@"This ends its terminals and services. Other environments keep running."]){

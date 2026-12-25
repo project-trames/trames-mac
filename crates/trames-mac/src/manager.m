@@ -390,7 +390,7 @@ static NSString *systemName(NSDictionary *row){NSDictionary *c=row[@"config"];if
     __weak TramesManager *weakSelf=self;
     [self run:@[@"-e",name,@"session",@"ls",@"--json"] owner:[@"query:sessions:" stringByAppendingString:key] name:name title:@"" quiet:YES input:nil completion:^(NSString *out,int code){TramesManager *owner=weakSelf;id sessions=code?nil:[NSJSONSerialization JSONObjectWithData:[out dataUsingEncoding:NSUTF8StringEncoding] options:0 error:nil];owner.sessions[key]=[sessions isKindOfClass:NSArray.class]?sessions:@[];if([owner.selectedKey isEqual:key]&&owner.tabs.selectedSegment==0)[owner render];}];
 }
-- (void)attachSession:(TMButton *)sender {NSString *name=[self selected];if(name)[self operation:@[@"env",@"terminal",name,@"--session",[sender.payload stringValue]] title:T(@"Opening environment…")];}
+- (void)attachSession:(TMButton *)sender {NSString *name=[self selected];if(name)[self operation:@[@"env",@"terminal",name,@"--session",[sender.payload stringValue]] title:T(@"Opening Terminal…")];}
 - (void)showTOML:(id)sender{(void)sender;self.tabs.selectedSegment=1;[self render];[self displayTOML:nil];}
 - (void)renderConfiguration {
     NSDictionary *r=[self selectedRow];[self.content addArrangedSubview:TMLabel([r[@"source"] isEqual:@"host"]?r[@"profile"]:T(@"The guest profile is cached at last start. Saving creates an explicit host profile."),11,YES)];
@@ -476,9 +476,22 @@ static NSString *systemName(NSDictionary *row){NSDictionary *c=row[@"config"];if
         [rows addObject:TMRow(cap[@"title"],cap[@"help"],grant)];
     }[self section:@"Host permissions" view:TMGroup(rows)];
 }
+static NSString *TMCompletedJobTitle(NSString *title, int code) {
+    NSString *base = title ?: @"";
+    while ([base hasSuffix:@"…"] || [base hasSuffix:@"."]) {
+        base = [base substringToIndex:base.length - 1];
+    }
+    if ([base hasPrefix:@"正在"]) {
+        base = [base substringFromIndex:2];
+    }
+    base = [base stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
+    NSString *status = code ? T(@"Failed") : T(@"Completed");
+    return base.length ? [NSString stringWithFormat:@"%@ · %@", base, status] : status;
+}
 - (void)renderActivity {
     TMJob *job=self.jobs[self.selectedKey]?:self.jobs[[@"create:" stringByAppendingString:[self selected]?:@""]];if(!job)for(TMJob *candidate in self.jobs.allValues)if(!candidate.quiet && [candidate.name isEqual:[self selected]])job=candidate;
-    NSTextField *titleLabel=TMLabel(job?job.title:T(@"No operations recorded in this manager session."),13,NO);
+    NSString *heading=job?(job.complete?TMCompletedJobTitle(job.title,job.code):job.title):T(@"No operations recorded in this manager session.");
+    NSTextField *titleLabel=TMLabel(heading,13,NO);
     if(job && !job.complete){
         NSProgressIndicator *spinner=[NSProgressIndicator new];spinner.style=NSProgressIndicatorStyleSpinning;spinner.controlSize=NSControlSizeSmall;spinner.indeterminate=YES;[spinner sizeToFit];[spinner startAnimation:nil];
         NSStackView *row=TMStack(@[spinner,titleLabel,spacer()],NO);row.spacing=8;[self.content addArrangedSubview:row];

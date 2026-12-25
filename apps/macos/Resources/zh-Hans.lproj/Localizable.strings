@@ -82,6 +82,7 @@
 "Delete…" = "删除…";
 "Done." = "完成。";
 "Refreshing…" = "正在刷新…";
+"running" = "运行中";
 "running / busy" = "运行中 / 忙碌";
 "stopped" = "已停止";
 "needs attention" = "需要处理";

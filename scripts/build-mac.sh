@@ -97,7 +97,7 @@ if [[ -d "$kernel_resources" && ! -L "$kernel_resources" ]]; then
   rm -f "$kernel_resources"/session-*-*.ram
 fi
 if [[ -n "${TRAMES_SESSION_IMAGES:-}" ]]; then
-  bash runtime/scripts/build-session-hvf.sh "$TRAMES_SESSION_IMAGES" "$kernel_dir" "$kernel_resources"
+  bash scripts/build-session-mac.sh "$TRAMES_SESSION_IMAGES" "$kernel_dir" "$kernel_resources"
 fi
 identity="${TRAMES_SIGN_IDENTITY:--}"
 if [[ "$identity" == "-" ]]; then

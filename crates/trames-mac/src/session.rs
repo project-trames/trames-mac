@@ -112,7 +112,8 @@ impl GuestOutput for Output {
             exec.bind_wake(wake.clone());
         }
         if let Some(bridge) = &self.bridge {
-            bridge.bind_host(wake.clone());
+            let host_wake = wake.clone();
+            bridge.bind_stop(move || host_wake.notify());
         }
         if let Some(interop) = &mut self.interop {
             interop.bind(wake.clone());

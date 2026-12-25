@@ -165,18 +165,31 @@ pub struct Bridge {
     native: usize,
     wake: Arc<Wake>,
     binding: Mutex<Option<Binding>>,
+    detached: (Mutex<bool>, std::sync::Condvar),
     failure: Mutex<Option<String>>,
     stopped: AtomicBool,
-    host_wake: std::sync::OnceLock<Arc<trames_linux::HostWake>>,
+    on_stop: std::sync::OnceLock<Box<dyn Fn() + Send + Sync>>,
 }
 impl Bridge {
-    pub fn bind_host(&self, wake: Arc<trames_linux::HostWake>) {
-        self.host_wake.get_or_init(|| wake);
+    pub fn bind_stop(&self, callback: impl Fn() + Send + Sync + 'static) {
+        let _ = self.on_stop.set(Box::new(callback));
     }
     fn notify_host(&self) {
-        if let Some(wake) = self.host_wake.get() {
-            wake.notify();
+        if let Some(callback) = self.on_stop.get() {
+            callback();
         }
+    }
+    #[allow(dead_code)]
+    pub fn detach(&self) {
+        let had_binding = self.binding.lock().unwrap().take().is_some();
+        if !had_binding {
+            return;
+        }
+        let (lock, cond) = &self.detached;
+        *lock.lock().unwrap() = false;
+        self.wake.notify();
+        let done = lock.lock().unwrap();
+        drop(cond.wait_while(done, |d| !*d).unwrap());
     }
     pub fn attach(&self, server: Server, clipboard_enabled: bool) {
         if let Err(error) = server.server_side_decorations(true) {
@@ -228,6 +241,14 @@ impl Bridge {
             .as_ref()
             .map(|b| (b.server.clone(), b.signal.clone()));
         let Some((server, signal)) = binding else {
+            unsafe {
+                trames_ui_begin(self.native as *mut _);
+                trames_ui_end(self.native as *mut _);
+                trames_ui_text(self.native as *mut _, std::ptr::null());
+            }
+            let (lock, cond) = &self.detached;
+            *lock.lock().unwrap() = true;
+            cond.notify_all();
             return Ok(());
         };
         signal.reset();
@@ -539,7 +560,11 @@ extern "C" fn text_edit(context: *const c_void, native: *const NativeTextEdit) {
         Err(_) => bridge.fail("native text callback panicked"),
     }
 }
-pub fn run(command: super::session::Command) -> Result<u8, String> {
+pub fn run_with_bridge<T, F>(embedded_display: bool, work: F) -> Result<T, String>
+where
+    T: Send + 'static,
+    F: FnOnce(Arc<Bridge>) -> Result<T, String> + Send + 'static,
+{
     let shader = CString::new(include_str!("window.metal")).unwrap();
     let native = unsafe { trames_ui_create(shader.as_ptr()) };
     if native.is_null() {
@@ -547,14 +572,15 @@ pub fn run(command: super::session::Command) -> Result<u8, String> {
     }
     let source = unsafe { trames_ui_source(native) };
     let bridge = Arc::new(Bridge {
-        embedded_display: command.android_init,
+        embedded_display,
         initial_scale: unsafe { trames_ui_initial_scale() },
         native: native as usize,
         wake: Arc::new(Wake(source as usize)),
         binding: Mutex::new(None),
+        detached: (Mutex::new(true), std::sync::Condvar::new()),
         failure: Mutex::new(None),
         stopped: AtomicBool::new(false),
-        host_wake: Default::default(),
+        on_stop: Default::default(),
     });
     unsafe {
         trames_ui_callbacks(
@@ -570,10 +596,9 @@ pub fn run(command: super::session::Command) -> Result<u8, String> {
     let worker = std::thread::Builder::new()
         .name("trames-linux".into())
         .spawn(move || {
-            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                super::session::run(Some(worker_bridge), command).map_err(|e| e.to_string())
-            }))
-            .unwrap_or_else(|_| Err("Linux session panicked".into()));
+            let result =
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work(worker_bridge)))
+                    .unwrap_or_else(|_| Err("Linux session panicked".into()));
             unsafe {
                 trames_ui_finish(pointer as *mut c_void);
             }
@@ -592,8 +617,6 @@ pub fn run(command: super::session::Command) -> Result<u8, String> {
     let failure = bridge.failure.lock().unwrap().take();
     if let Some(error) = failure {
         Err(error)
-    } else if bridge.stopped() {
-        Ok(0)
     } else {
         result
     }

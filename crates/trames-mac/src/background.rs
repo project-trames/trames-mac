@@ -78,6 +78,9 @@ fn readiness_socket(root: &Path, name: &str) -> Result<std::path::PathBuf> {
 fn console_ready(path: &Path) -> bool {
     UnixStream::connect(path).is_ok()
 }
+pub fn ready(root: &Path, name: &str) -> bool {
+    readiness_socket(root, name).is_ok_and(|path| console_ready(&path))
+}
 fn loaded(root: &Path, name: &str) -> bool {
     Command::new("/bin/launchctl")
         .args(["print", &target(root, name)])

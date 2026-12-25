@@ -1046,6 +1046,7 @@ fn terminal(r: &Path, n: &str, args: &[String]) -> Result<()> {
     {
         return Err("could not open Terminal".into());
     }
+    eprintln!("Opened Terminal for {n}");
     Ok(())
 }
 pub(super) fn stop(r: &Path, n: &str) -> Result<()> {
@@ -1113,7 +1114,11 @@ fn rows(r: &Path) -> Result<Vec<Row>> {
                 name: c.environment.name.clone(),
                 distribution: c.image.distribution.clone(),
                 state: if running(r, &n) {
-                    "running / busy"
+                    if super::background::ready(r, &n) {
+                        "running"
+                    } else {
+                        "running / busy"
+                    }
                 } else {
                     "stopped"
                 },
@@ -1530,11 +1535,73 @@ pub fn dispatch(args: &[String]) -> Result<u8> {
 
         "config" | "show" => println!("{}", model::encode(&load(&directory(&r, n)?)?)?),
         "_serve" if args.get(2).is_some_and(|a| a == "--guest") => {
-            let command = trames_distro::resident::Foreground::service(&args[3..])?;
+            let mut command = trames_distro::resident::Foreground::service(&args[3..])?;
             let _lock = lock(&r, n)?;
             let dir = directory(&r, n)?;
             let config = boot_config(&r, &dir)?;
-            let vfs = Vfs::open_disk(dir.join("store"), DiskOptions::default())?;
+            let mut vfs = Vfs::open_disk(dir.join("store"), DiskOptions::default())?;
+            if config.display.windows {
+                let android = config.boot.mode == model::Init::Android;
+                let exe = std::env::current_exe()?;
+                let exe = fs::canonicalize(&exe).unwrap_or(exe);
+                let bundle = exe
+                    .parent()
+                    .ok_or("missing executable directory")?
+                    .join("../Resources/GuestVulkan");
+                let has_loader = !android
+                    && (vfs.stat_at(-100, trames_distro::MUSL_LOADER).is_ok()
+                        ^ vfs.stat_at(-100, b"/lib/ld-linux-aarch64.so.1").is_ok());
+                let vulkan = if android {
+                    config.components.vulkan.resolve(true)?
+                } else {
+                    let available = bundle.is_dir() && has_loader;
+                    let enabled = config.components.vulkan.resolve(available)?;
+                    if enabled && available {
+                        trames_distro::prepare_vulkan_icd(&bundle, &mut vfs)?;
+                    }
+                    enabled
+                };
+                let environment = if android {
+                    Vec::new()
+                } else {
+                    if config.boot.mode == model::Init::Systemd {
+                        super::systemd::file(
+                            &mut vfs,
+                            b"/run/systemd/system/console-getty.service.d/60-wayland.conf",
+                            format!(
+                                "[Service]\nEnvironment=XDG_RUNTIME_DIR=/run/user/0 WAYLAND_DISPLAY=wayland-0 GDK_BACKEND=wayland QT_QPA_PLATFORM=wayland MOZ_ENABLE_WAYLAND=1 {}\n",
+                                trames_wayland::NATIVE_DECORATION_ENV
+                            )
+                            .as_bytes(),
+                        )?;
+                    }
+                    vec![
+                        "XDG_RUNTIME_DIR=/run/user/0".into(),
+                        "WAYLAND_DISPLAY=wayland-0".into(),
+                        "GDK_BACKEND=wayland".into(),
+                        "QT_QPA_PLATFORM=wayland".into(),
+                        "MOZ_ENABLE_WAYLAND=1".into(),
+                        trames_wayland::NATIVE_DECORATION_ENV.into(),
+                    ]
+                };
+                let clipboard = config.interop.clipboard.enabled
+                    && grants(&dir, &config).is_ok_and(|g| g.clipboard);
+                // SAFETY: single-threaded bootstrap before monitor spawn.
+                unsafe {
+                    if clipboard {
+                        std::env::set_var("TRAMES_SESSION_CLIPBOARD", "1");
+                    } else {
+                        std::env::remove_var("TRAMES_SESSION_CLIPBOARD");
+                    }
+                    if android {
+                        std::env::set_var("TRAMES_SESSION_EMBEDDED_DISPLAY", "1");
+                    } else {
+                        std::env::remove_var("TRAMES_SESSION_EMBEDDED_DISPLAY");
+                    }
+                }
+                command =
+                    command.desktop(socket(&r, n)?.with_extension("gui"), vulkan, environment);
+            }
             let _signals = super::lifecycle::Signals::install()?;
             let control = super::lifecycle::SessionControl::bind(&socket(&r, n)?)?;
             let console = console_socket(&r, n)?;

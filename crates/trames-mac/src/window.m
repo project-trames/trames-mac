@@ -389,7 +389,7 @@ static void source_perform(void *info){[(__bridge TramesUI *)info tick];}
     (void)sender;
     if(!flag){
         NSString *exe=NSProcessInfo.processInfo.arguments.firstObject;
-        if(exe.length){
+        if([exe.lastPathComponent isEqualToString:@"trames-mac-run"]){
             NSTask *task=[NSTask new];task.executableURL=[NSURL fileURLWithPath:exe];task.arguments=@[@"gui"];
             task.standardInput=[NSFileHandle fileHandleWithNullDevice];task.standardOutput=[NSFileHandle fileHandleWithNullDevice];task.standardError=[NSFileHandle fileHandleWithNullDevice];
             [task launchAndReturnError:nil];

@@ -92,7 +92,15 @@ fn execute_with_default(args: Vec<String>, command: &[String]) -> Result<u8, Str
         .and_then(|c| match c {
             None => Ok(0),
             Some(c) if !c.windows => session::run(None, c).map_err(|e| e.to_string()),
-            Some(c) => windows::run(c),
+            Some(c) => windows::run_with_bridge(c.android_init, move |bridge| {
+                let stopped_bridge = bridge.clone();
+                let result = session::run(Some(bridge), c).map_err(|e| e.to_string());
+                if stopped_bridge.stopped() {
+                    Ok(0)
+                } else {
+                    result
+                }
+            }),
         })
 }
 #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]

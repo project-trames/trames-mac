@@ -1119,9 +1119,11 @@ dependencies = [
  "trames-linux",
  "trames-memory",
  "trames-net",
+ "trames-platform",
  "trames-session",
  "trames-shared",
  "trames-vfs",
+ "trames-vulkan",
  "trames-wayland",
 ]
 

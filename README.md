@@ -103,11 +103,11 @@ Unlike traditional virtual machines that boot a guest Linux kernel inside QEMU o
 
 1. Download the latest Mac ARM64 `.zip` archive from [Releases](https://github.com/project-trames/trames-mac/releases/latest).
 2. Extract the archive and run the included `install.command` from the extracted directory.
-   Stable installs to `/Applications/Trames.app` and Dev to `~/Applications/Trames Dev.app`.
+   Stable installs to `/Applications/Trames.app` and Dev to `/Applications/Trames Dev.app`.
    To choose a different directory, set `TRAMES_APPLICATIONS_DIR` before running the installer.
-   When moving from the old per-user Stable installation, the installer updates the CLI
+   When moving from the old per-user installation, the installer updates the CLI
    and generated launchers. After verifying the new installation, move the old
-   `~/Applications/Trames.app` to the Trash.
+   app from `~/Applications` to the Trash.
 3. Restart your terminal session or reload your shell profile to ensure `trames` is in your `$PATH`.
 
 ---

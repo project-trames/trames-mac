@@ -11,9 +11,7 @@ case "$identifier" in
   org.trames.Trames.mac.dev) product_name="Trames Dev"; cli_name="trames-dev"; path_name="path-dev.sh" ;;
   *) echo 'Source is not a recognized Trames application.' >&2; exit 1 ;;
 esac
-default_dir="$HOME/Applications"
-if [[ "$cli_name" == trames ]]; then default_dir=/Applications; fi
-app_dir="${TRAMES_APPLICATIONS_DIR:-$default_dir}"
+app_dir="${TRAMES_APPLICATIONS_DIR:-/Applications}"
 bin_dir="${TRAMES_BIN_DIR:-$HOME/.local/bin}"
 # Persist the CLI path for new login and interactive shells. A guarded source
 # file makes upgrades/idempotent reinstallation independent of profile contents.
@@ -67,13 +65,13 @@ rollback() {
   if [[ -d "$previous" && ! -e "$dest" ]]; then mv "$previous" "$dest"; fi
 }
 trap rollback EXIT
-# Only the previous stable default is eligible for automatic relinking.
+# Only the previous default for this channel is eligible for automatic relinking.
 link="$bin_dir/$cli_name"
 runner="$dest/Contents/MacOS/trames-mac-run"
-legacy="$HOME/Applications/Trames.app/Contents/MacOS/trames-mac-run"
+legacy="$HOME/Applications/$product_name.app/Contents/MacOS/trames-mac-run"
 if [[ -L "$link" ]]; then
   current=$(readlink "$link")
-  if [[ "$current" != "$runner" && ! ( "$dest" == /Applications/Trames.app && "$current" == "$legacy" ) ]]; then
+  if [[ "$current" != "$runner" && ! ( "$dest" == "/Applications/$product_name.app" && "$current" == "$legacy" ) ]]; then
     echo "CLI path already exists: $link. Choose a different TRAMES_BIN_DIR." >&2
     exit 1
   fi
@@ -101,15 +99,16 @@ rm -rf "$previous"
 python3 - "$dest" "$product_name" <<'PYTHON'
 import os,pathlib,plistlib,shlex,sys,tempfile
 app=pathlib.Path(sys.argv[1]); product=sys.argv[2]
-system_stable = app == pathlib.Path('/Applications/Trames.app')
-if 'TRAMES_HOME' not in os.environ and not system_stable and app.parent != pathlib.Path.home()/'Applications':
+system_install = app.parent == pathlib.Path('/Applications')
+if 'TRAMES_HOME' not in os.environ and not system_install and app.parent != pathlib.Path.home()/'Applications':
     sys.exit(0)  # A custom install must not rewrite another installation's launchers.
 registry=pathlib.Path(os.environ.get('TRAMES_HOME',str(pathlib.Path.home()/'Library/Application Support'/product)))
-if system_stable:
-    old = str(pathlib.Path.home()/'Applications/Trames.app/Contents/MacOS/trames-mac-run')
+if system_install:
+    old = str(pathlib.Path.home()/'Applications'/app.name/'Contents/MacOS/trames-mac-run')
     jobs = list((registry/'services').glob('*.plist'))
     if 'TRAMES_HOME' not in os.environ:
-        jobs.extend((pathlib.Path.home()/'Library/LaunchAgents').glob('org.trames.stable.env.*.plist'))
+        channel = 'dev' if product == 'Trames Dev' else 'stable'
+        jobs.extend((pathlib.Path.home()/'Library/LaunchAgents').glob(f'org.trames.{channel}.env.*.plist'))
     for job in jobs:
         if job.is_symlink() or not job.is_file():
             continue

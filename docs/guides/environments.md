@@ -458,6 +458,24 @@ the module consumes audio in real time so media clocks keep moving.
 Android microphone forwarding remains disabled. An explicit vendor selection
 of `ro.hardware.audio.primary` takes precedence.
 
+### Optional Android 13 image updates
+
+Updating the Mac app leaves existing Android system libraries and services
+in place. For the tested ARM64 Waydroid image, the release ZIP includes
+three local tools in `Sources/trames-mac.tar.gz`. Extract the archive into
+an empty directory and read the matching README before changing an image.
+
+| Symptom | Guide inside the Mac source archive |
+| --- | --- |
+| Settings stalls when previewing a volume change because the image lacks a 64-bit MediaPlayerService | `scripts/android-player/README.md` |
+| A game starts with a black frame on the original ANGLE build | `scripts/android-angle/README.md` |
+| Removing an app restarts the Android framework when network accounting maps are missing | `scripts/android-networkstats/README.md` |
+
+The examples target Dev. For Stable, use `trames` in place of `trames-dev`
+and set `TRAMES_CLI=trames` for the player and ANGLE tools. Confirm the
+environment name and back up its store before applying any offline changes.
+SDK libraries and modified Android system files are excluded from the ZIP.
+
 The [shared Android architecture record](https://github.com/kb5000/trames-ipad/blob/main/docs/architecture/android-bringup.md#small-adapter-package-and-upstream-composition)
 describes the component contract and current compatibility boundaries.
 

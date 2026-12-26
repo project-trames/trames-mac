@@ -1633,17 +1633,8 @@ pub fn dispatch(args: &[String]) -> Result<u8> {
                 let environment = if android {
                     Vec::new()
                 } else {
-                    if config.boot.mode == model::Init::Systemd {
-                        super::systemd::file(
-                            &mut vfs,
-                            b"/run/systemd/system/console-getty.service.d/60-wayland.conf",
-                            format!(
-                                "[Service]\nEnvironment=XDG_RUNTIME_DIR=/run/user/0 WAYLAND_DISPLAY=wayland-0 GDK_BACKEND=wayland QT_QPA_PLATFORM=wayland MOZ_ENABLE_WAYLAND=1 {}\n",
-                                trames_wayland::NATIVE_DECORATION_ENV
-                            )
-                            .as_bytes(),
-                        )?;
-                    }
+                    // The resident guest mounts /run and passes the desktop
+                    // environment to its own console after boot.
                     vec![
                         "XDG_RUNTIME_DIR=/run/user/0".into(),
                         "WAYLAND_DISPLAY=wayland-0".into(),

@@ -1,0 +1,5 @@
+service trames-player /system/bin/trames-player
+    class main
+    user media
+    group audio inet drmrpc mediadrm
+    setenv LD_LIBRARY_PATH /system/lib64/trames-player

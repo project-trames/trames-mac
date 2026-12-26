@@ -934,7 +934,7 @@ dependencies = [
 
 [[package]]
 name = "trames-hvf"
-version = "1.5.5"
+version = "1.6.0"
 dependencies = [
  "cc",
  "libc",
@@ -984,7 +984,7 @@ dependencies = [
 
 [[package]]
 name = "trames-mac"
-version = "1.5.5"
+version = "1.6.0"
 dependencies = [
  "cc",
  "flate2",

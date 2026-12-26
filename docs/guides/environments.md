@@ -448,7 +448,15 @@ environment keeps its own writable store. Image conversion runs only during
 installation, without root, filesystem mounting or a Linux VM. Old full Android
 rootfs archives remain supported. Host networking is the default; use `network.mode = "none"` for a disconnected guest.
 Installation downloads are separate from guest networking.
-Host audio and physical iPad Android acceptance remain pending.
+
+The Mac app installs an ARM64 Android 13 primary output module at cold start
+for both Guest and Hosted. AudioFlinger mixes 48 kHz stereo PCM. Playback
+uses the same host bridge as Linux audio. For an existing environment with
+playback disabled, run `trames -e android config set components.audio true`
+and restart the environment. With playback off or no output device available,
+the module consumes audio in real time so media clocks keep moving.
+Android microphone forwarding remains disabled. An explicit vendor selection
+of `ro.hardware.audio.primary` takes precedence.
 
 The [shared Android architecture record](https://github.com/kb5000/trames-ipad/blob/main/docs/architecture/android-bringup.md#small-adapter-package-and-upstream-composition)
 describes the component contract and current compatibility boundaries.

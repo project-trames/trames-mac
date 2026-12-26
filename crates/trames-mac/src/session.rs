@@ -589,7 +589,7 @@ pub fn run(
         vulkan_accelerator: vulkan,
         video_accelerator: video,
         audio_output: audio,
-        audio_input,
+        audio_input: audio_input && !android_init,
         memory_limits: MemoryLimits {
             per_process: limit,
             total: limit,
@@ -661,13 +661,17 @@ pub fn run(
     } else {
         None
     };
-    if interop.is_some() && (audio || audio_input) && !android_init && !filesystem {
+    if !filesystem && (android_init || (interop.is_some() && (audio || audio_input))) {
         let bundle = std::env::current_exe()?
             .canonicalize()?
             .parent()
             .ok_or("missing executable directory")?
             .join("../Resources/guest");
-        trames_distro::audio::prepare_available(&bundle, &mut vfs)?;
+        if android_init {
+            trames_distro::android::prepare_audio(&bundle, &mut vfs)?;
+        } else {
+            trames_distro::audio::prepare_available(&bundle, &mut vfs)?;
+        }
     }
     if interop.is_some() && vulkan && !android_init && !filesystem {
         let exe = std::env::current_exe()?;

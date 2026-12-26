@@ -71,6 +71,7 @@ for libc in ("musl", "glibc"):
     target.write_bytes(data)
 VIDEO
 audio="$bundle/Contents/Resources/guest"
+bash runtime/scripts/build-android-audio.sh "$PWD/$audio"
 if [[ -n "${TRAMES_GUEST_AUDIO_DIR:-}" ]]; then
   python3 runtime/scripts/stage-audio-guest.py aarch64 "$TRAMES_GUEST_AUDIO_DIR" "$audio"
 else
